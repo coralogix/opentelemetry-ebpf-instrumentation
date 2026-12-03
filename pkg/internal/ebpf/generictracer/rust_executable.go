@@ -7,16 +7,21 @@ package generictracer // import "go.opentelemetry.io/obi/pkg/internal/ebpf/gener
 
 import (
 	"debug/elf"
+	"errors"
 	"os"
 	"sync"
 	"syscall"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+
+	"go.opentelemetry.io/obi/pkg/internal/procs"
 )
 
 // Distinct Rust executables whose analysis is kept. Replicas and forked workers
 // of one binary share a single entry.
 const rustExecutableCacheSize = 64
+
+var errVerifiesOwnCode = errors.New("the executable verifies its own code at startup")
 
 // rustExecutableKey identifies one version of an executable file. A replaced binary
 // gets a new size or change time even if its inode number is reused, so it is never
@@ -74,6 +79,11 @@ func (e *rustExecutable) analyze(target *os.File) {
 	f, err := elf.NewFile(target)
 	if err != nil {
 		e.err = err
+		return
+	}
+
+	if procs.VerifiesOwnCode(f) {
+		e.err = errVerifiesOwnCode
 		return
 	}
 
