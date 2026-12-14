@@ -24,6 +24,7 @@ import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.ThreadPoolExecutor;
 import net.bytebuddy.agent.ByteBuddyAgent;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.description.type.TypeDescription;
@@ -67,12 +68,49 @@ public class Agent {
             .with(
                 AgentBuilder.InitializationStrategy.NoOp.INSTANCE) // required for dynamic injection
             .with(AgentBuilder.TypeStrategy.Default.REDEFINE) // required for dynamic injection
-        ;
+            // Run the transformer once before registering it, so the installing thread links the
+            // Byte Buddy classes it needs. Otherwise an application thread that hits the
+            // transformer while holding the loading lock of a JDK class those classes need (e.g.
+            // LinkedList) can deadlock with the installing thread.
+            // Object matches no instrumentation; Thread and ThreadPoolExecutor are transformed.
+            .warmUp(Object.class, Thread.class, ThreadPoolExecutor.class);
     if (optEnabled(opts, "debugBB")) {
       builder = builder.with(AgentBuilder.Listener.StreamWriting.toSystemOut());
     }
 
     return builder;
+  }
+
+  static AgentBuilder instrumentations(AgentBuilder builder, Map<String, String> opts) {
+    return builder
+        .type(ClassLoaderInst.type())
+        .transform(ClassLoaderInst.transformer())
+        .type(SSLSocketInst.type())
+        .transform(SSLSocketInst.transformer())
+        .type(SSLSocketStreamInst.inputStreamType())
+        .transform(SSLSocketStreamInst.inputStreamTransformer())
+        .type(SSLSocketStreamInst.outputStreamType())
+        .transform(SSLSocketStreamInst.outputStreamTransformer())
+        .type(SSLEngineInst.type())
+        .transform(SSLEngineInst.transformer())
+        .type(SocketChannelInst.type())
+        .transform(SocketChannelInst.transformer())
+        .type(NettySSLHandlerInst.type())
+        .transform(NettySSLHandlerInst.transformer())
+        .type(JavaExecutorInst.type())
+        .transform(JavaExecutorInst.transformer())
+        .type(JdkHttpClientInst.type())
+        .transform(JdkHttpClientInst.transformer(optEnabled(opts, "httpHeaders")))
+        .type(ApacheHttpClientInst.type())
+        .transform(ApacheHttpClientInst.transformer(optEnabled(opts, "httpHeaders")))
+        .type(CallableInst.type())
+        .transform(CallableInst.transformer())
+        .type(RunnableInst.type())
+        .transform(RunnableInst.transformer())
+        .type(JavaForkJoinTaskInst.type())
+        .transform(JavaForkJoinTaskInst.transformer())
+        .type(VirtualThreadInst.type())
+        .transform(VirtualThreadInst.transformer());
   }
 
   // OBI reads this property from JVMs that already have an agent attached, to tell whether the
@@ -153,36 +191,7 @@ public class Agent {
       return;
     }
 
-    builder(opts, inst)
-        .type(ClassLoaderInst.type())
-        .transform(ClassLoaderInst.transformer())
-        .type(SSLSocketInst.type())
-        .transform(SSLSocketInst.transformer())
-        .type(SSLSocketStreamInst.inputStreamType())
-        .transform(SSLSocketStreamInst.inputStreamTransformer())
-        .type(SSLSocketStreamInst.outputStreamType())
-        .transform(SSLSocketStreamInst.outputStreamTransformer())
-        .type(SSLEngineInst.type())
-        .transform(SSLEngineInst.transformer())
-        .type(SocketChannelInst.type())
-        .transform(SocketChannelInst.transformer())
-        .type(NettySSLHandlerInst.type())
-        .transform(NettySSLHandlerInst.transformer())
-        .type(JavaExecutorInst.type())
-        .transform(JavaExecutorInst.transformer())
-        .type(JdkHttpClientInst.type())
-        .transform(JdkHttpClientInst.transformer(optEnabled(opts, "httpHeaders")))
-        .type(ApacheHttpClientInst.type())
-        .transform(ApacheHttpClientInst.transformer(optEnabled(opts, "httpHeaders")))
-        .type(CallableInst.type())
-        .transform(CallableInst.transformer())
-        .type(RunnableInst.type())
-        .transform(RunnableInst.transformer())
-        .type(JavaForkJoinTaskInst.type())
-        .transform(JavaForkJoinTaskInst.transformer())
-        .type(VirtualThreadInst.type())
-        .transform(VirtualThreadInst.transformer())
-        .installOn(inst);
+    instrumentations(builder(opts, inst), opts).installOn(inst);
 
     if (optEnabled(opts, "runtimeMetrics")) {
       try {
