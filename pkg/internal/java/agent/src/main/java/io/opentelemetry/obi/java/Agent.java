@@ -68,14 +68,14 @@ public class Agent {
             .with(
                 AgentBuilder.InitializationStrategy.NoOp.INSTANCE) // required for dynamic injection
             .with(AgentBuilder.TypeStrategy.Default.REDEFINE) // required for dynamic injection
-            // Run the transformer once before registering it, so the installing thread links the
-            // Byte Buddy classes it needs. Otherwise an application thread that hits the
-            // transformer while holding the loading lock of a JDK class those classes need (e.g.
-            // LinkedList) can deadlock with the installing thread.
-            // Object matches no instrumentation; Thread and ThreadPoolExecutor are transformed.
+            // Load the classes the transformer uses before registering it, so an application
+            // thread entering the transformer does not wait on classes this thread is loading.
             .warmUp(Object.class, Thread.class, ThreadPoolExecutor.class);
     if (optEnabled(opts, "debugBB")) {
-      builder = builder.with(AgentBuilder.Listener.StreamWriting.toSystemOut());
+      builder =
+          builder
+              .with(AgentBuilder.Listener.StreamWriting.toSystemOut())
+              .with(AgentBuilder.InstallationListener.StreamWriting.toSystemOut());
     }
 
     return builder;

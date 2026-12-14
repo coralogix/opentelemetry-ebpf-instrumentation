@@ -8,12 +8,12 @@ package io.opentelemetry.obi.java;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.ProtectionDomain;
 import java.util.Arrays;
 import java.util.Collections;
@@ -57,15 +57,23 @@ class AgentWarmUpTest {
   void noByteBuddyClassLoadedAfterRegistration() throws Exception {
     String java =
         System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+    Path log = Files.createTempFile("obi-warmup", ".log");
     Process process =
         new ProcessBuilder(
                 java, "-cp", System.getProperty("java.class.path"), AgentWarmUpTest.class.getName())
             .redirectErrorStream(true)
+            .redirectOutput(log.toFile())
             .start();
 
-    String output = readAll(process.getInputStream());
-    assertTrue(process.waitFor(2, TimeUnit.MINUTES), "child JVM timed out:\n" + output);
-    assertEquals(0, process.exitValue(), "child JVM failed:\n" + output);
+    try {
+      boolean exited = process.waitFor(2, TimeUnit.MINUTES);
+      String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
+      assertTrue(exited, "child JVM timed out:\n" + output);
+      assertEquals(0, process.exitValue(), "child JVM failed:\n" + output);
+    } finally {
+      process.destroyForcibly();
+      Files.deleteIfExists(log);
+    }
   }
 
   public static void main(String[] args) throws Exception {
@@ -132,15 +140,5 @@ class AgentWarmUpTest {
       }
       System.exit(1);
     }
-  }
-
-  private static String readAll(InputStream in) throws Exception {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    byte[] buffer = new byte[8192];
-    int n;
-    while ((n = in.read(buffer)) != -1) {
-      out.write(buffer, 0, n);
-    }
-    return new String(out.toByteArray(), StandardCharsets.UTF_8);
   }
 }
