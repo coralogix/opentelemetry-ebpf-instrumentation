@@ -21,7 +21,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"gopkg.in/yaml.v3"
 
 	"go.opentelemetry.io/obi/pkg/appolly/services"
 	"go.opentelemetry.io/obi/pkg/config"
@@ -436,9 +436,8 @@ discovery:
 			Interval: 30 * time.Second,
 		},
 		CloudMetadata: transform.CloudMetadataConfig{
-			DetectionEnabled: true,
-			Route53:          transform.Route53MetadataConfig{RefreshInterval: 5 * time.Minute},
-			RefreshInterval:  30 * time.Second,
+			Route53:         transform.Route53MetadataConfig{RefreshInterval: 5 * time.Minute},
+			RefreshInterval: 30 * time.Second,
 		},
 		Discovery: services.DiscoveryConfig{
 			ExcludeOTelInstrumentedServices: true,
