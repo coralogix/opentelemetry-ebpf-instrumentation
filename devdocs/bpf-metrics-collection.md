@@ -117,6 +117,14 @@ collector shuts down.
 ## Map discovery and entry counting
 
 Each collection walks every map ID and caches metadata for newly observed maps.
-For each `LRUHash` map, it opens a temporary handle, iterates the entries to
-count them, and closes the handle. Missing metadata entries are removed after a
-complete ID walk.
+For each `LRUHash` map, it opens a temporary handle, counts the entries, and
+closes the handle. Missing metadata entries are removed after a complete ID
+walk.
+
+Entries are counted with `BPF_MAP_LOOKUP_BATCH`, which copies up to 64 KiB of
+keys and values per syscall. When the kernel does not support batch operations,
+the collector stops trying them and walks the keys with `BPF_MAP_GET_NEXT_KEY`
+instead, one syscall per entry without reading values. The same fallback
+applies to a map whose batch lookup fails. A key walk that sees more keys than
+the map can hold, because concurrent deletes restarted it, is abandoned and the
+map is not reported in that collection.
