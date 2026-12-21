@@ -50,6 +50,8 @@ type BPFCollector struct {
 	mu               sync.Mutex
 	closed           bool
 
+	countBatch             func(m *ebpf.Map, batchSize int) (uint64, error)
+	countKeys              func(m *ebpf.Map) (uint64, error)
 	batchLookupUnsupported bool
 	batchLookupBuffer      []byte
 }
@@ -66,6 +68,9 @@ type cachedMap struct {
 	mapName    string
 	mapID      string
 	maxEntries int
+	// batchSize is the number of entries one batch lookup reads, or zero when the map is
+	// counted by key only.
+	batchSize int
 	// lastEntries is the previous count, or maxEntries before the first one.
 	lastEntries uint64
 }
@@ -104,6 +109,12 @@ const mapBatchLookupBytes = 64 << 10
 // syscall per entry, once a map holds more than about one entry per mapBatchLookupMinFill
 // entries it can hold.
 const mapBatchLookupMinFill = 128
+
+// A hash map fails a batch lookup with ENOSPC when one bucket holds more entries than the batch,
+// so maps whose entries are too large to fit this many in mapBatchLookupBytes are counted by key.
+const mapBatchLookupMinEntries = 16
+
+var errMapBatchLookupNoProgress = errors.New("batch lookup returned no entries and no error")
 
 const ringbufWriteStatsMapName = "ringbuf_write_stats_storage"
 
@@ -213,6 +224,8 @@ func newCollector(ctxInfo *global.ContextInfo, cfg *PrometheusConfig, mpCfg *per
 	}
 	c.probeMetrics = c.getProbeMetrics
 	c.mapMetrics = c.getMapMetrics
+	c.countBatch = c.countMapEntriesBatch
+	c.countKeys = countMapKeys
 	c.closeBPFStats = c.enableBPFStatsRuntime()
 	if registerProm && promMetricsEnabled(cfg, mpCfg) {
 		// Register the collector
@@ -612,26 +625,34 @@ func (bc *BPFCollector) cacheMap(id ebpf.MapID) *cachedMap {
 		maxEntries:  int(info.MaxEntries),
 		lastEntries: uint64(info.MaxEntries),
 	}
+	if cached.supported {
+		cached.batchSize = mapBatchSize(info.KeySize, info.ValueSize, info.MaxEntries)
+	}
 	bc.mapCache[id] = cached
 	return cached
+}
+
+func mapBatchSize(keySize, valueSize, maxEntries uint32) int {
+	entriesPerBatch := mapBatchLookupBytes / int(keySize+valueSize)
+	if entriesPerBatch < mapBatchLookupMinEntries {
+		return 0
+	}
+	return min(entriesPerBatch, int(maxEntries))
 }
 
 // countMapEntries uses batch lookups, which read many entries per syscall, unless the previous
 // count found the map nearly empty, or the kernel or the map does not support them.
 func (bc *BPFCollector) countMapEntries(m *ebpf.Map, cached *cachedMap) (uint64, error) {
-	if !bc.batchLookupUnsupported && cached.lastEntries*mapBatchLookupMinFill >= uint64(cached.maxEntries) {
-		count, err := bc.countMapEntriesBatch(m)
+	if bc.useBatchLookup(cached) {
+		count, err := bc.countBatch(m, cached.batchSize)
 		if err == nil {
 			cached.lastEntries = count
 			return count, nil
 		}
-		if errors.Is(err, ebpf.ErrNotSupported) {
-			bc.log.Debug("batch map lookups unsupported, counting map entries by key", "error", err)
-			bc.batchLookupUnsupported = true
-		}
+		bc.stopBatchLookups(cached, err)
 	}
 
-	count, err := countMapKeys(m)
+	count, err := bc.countKeys(m)
 	if errors.Is(err, ebpf.ErrIterationAborted) {
 		// Deletes restart the key walk, so a busy map is counted with batch lookups next time.
 		cached.lastEntries = uint64(cached.maxEntries)
@@ -644,15 +665,28 @@ func (bc *BPFCollector) countMapEntries(m *ebpf.Map, cached *cachedMap) (uint64,
 	return count, nil
 }
 
-func (bc *BPFCollector) countMapEntriesBatch(m *ebpf.Map) (uint64, error) {
-	keySize := int(m.KeySize())
-	valueSize := int(m.ValueSize())
-	batchSize := min(max(mapBatchLookupBytes/(keySize+valueSize), 1), int(m.MaxEntries()))
+func (bc *BPFCollector) useBatchLookup(cached *cachedMap) bool {
+	return !bc.batchLookupUnsupported &&
+		cached.batchSize > 0 &&
+		cached.lastEntries*mapBatchLookupMinFill >= uint64(cached.maxEntries)
+}
 
-	keysSize := batchSize * keySize
-	buffer := bc.batchBuffer(keysSize + batchSize*valueSize)
-	keys := byteArrays(buffer[:keysSize], keySize, batchSize)
-	values := byteArrays(buffer[keysSize:], valueSize, batchSize)
+func (bc *BPFCollector) stopBatchLookups(cached *cachedMap, err error) {
+	if errors.Is(err, ebpf.ErrNotSupported) {
+		bc.log.Debug("batch map lookups unsupported, counting map entries by key", "error", err)
+		bc.batchLookupUnsupported = true
+		return
+	}
+
+	bc.log.Debug("map batch lookup failed, counting its entries by key", "ID", cached.mapID, "error", err)
+	cached.batchSize = 0
+}
+
+func (bc *BPFCollector) countMapEntriesBatch(m *ebpf.Map, batchSize int) (uint64, error) {
+	keysSize := batchSize * int(m.KeySize())
+	buffer := bc.batchBuffer(keysSize + batchSize*int(m.ValueSize()))
+	keys := byteArrays(buffer[:keysSize], int(m.KeySize()), batchSize)
+	values := byteArrays(buffer[keysSize:], int(m.ValueSize()), batchSize)
 
 	var cursor ebpf.MapBatchCursor
 	var count uint64
@@ -664,6 +698,9 @@ func (bc *BPFCollector) countMapEntriesBatch(m *ebpf.Map) (uint64, error) {
 		}
 		if err != nil {
 			return 0, err
+		}
+		if n == 0 {
+			return 0, errMapBatchLookupNoProgress
 		}
 	}
 }

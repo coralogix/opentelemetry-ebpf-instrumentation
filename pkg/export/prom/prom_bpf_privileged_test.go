@@ -196,13 +196,14 @@ func TestGetMapMetricsCachesMetadataAndEvictsMissingMaps(t *testing.T) {
 }
 
 func TestCountMapEntriesAcrossSeveralBatches(t *testing.T) {
-	const valueSize = 4096
+	const valueSize = 1024
 	const entries = 1000
-	require.Greater(t, entries, mapBatchLookupBytes/valueSize)
 	bpfMap := loadLRUMap(t, valueSize, entries)
-	collector := newPrivilegedTestCollector(t)
+	batchSize := mapBatchSize(bpfMap.KeySize(), bpfMap.ValueSize(), bpfMap.MaxEntries())
+	require.NotZero(t, batchSize)
+	require.Greater(t, entries, batchSize)
 
-	count, err := collector.countMapEntriesBatch(bpfMap)
+	count, err := newPrivilegedTestCollector(t).countMapEntriesBatch(bpfMap, batchSize)
 	require.NoError(t, err)
 	require.EqualValues(t, entries, count)
 
@@ -303,7 +304,7 @@ func BenchmarkCountMapEntries(b *testing.B) {
 	}{
 		{name: "iterate", count: iterateMapEntries},
 		{name: "keys", count: countMapKeys},
-		{name: "batch", count: newPrivilegedTestCollector(b).countMapEntriesBatch},
+		{name: "batch", count: batchCounter(newPrivilegedTestCollector(b))},
 	}
 
 	for _, entries := range []int{1_000, 100_000} {
@@ -318,6 +319,12 @@ func BenchmarkCountMapEntries(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func batchCounter(collector *BPFCollector) func(*ebpf.Map) (uint64, error) {
+	return func(m *ebpf.Map) (uint64, error) {
+		return collector.countMapEntriesBatch(m, mapBatchSize(m.KeySize(), m.ValueSize(), m.MaxEntries()))
 	}
 }
 

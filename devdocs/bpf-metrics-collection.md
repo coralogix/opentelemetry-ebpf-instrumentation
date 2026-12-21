@@ -132,8 +132,17 @@ Entries are counted in one of two ways:
 The collector uses batch lookups unless the map's previous count was below
 1/128 of its maximum entries. Maps sized for peak load that hold few entries
 are therefore walked by key. A map is counted with batch lookups the first
-time. The key walk is also used for every map when the kernel does not support
-batch operations, and for a map whose batch lookup fails. A key walk that sees
-more keys than the map can hold, because concurrent deletes restarted it, is
-abandoned. The map is then not reported in that collection, and the next
-collection uses batch lookups.
+time.
+
+The key walk is used instead in these cases:
+
+- for every map, once the kernel reports that it does not support batch
+  operations;
+- for a map whose batch lookup failed once;
+- for a map whose entries are too large for 16 of them to fit in 64 KiB,
+  because a hash map fails a batch lookup that is smaller than one of its
+  buckets.
+
+A key walk that sees more keys than the map can hold, because concurrent
+deletes restarted it, is abandoned. The map is then not reported in that
+collection, and the next collection uses batch lookups.
