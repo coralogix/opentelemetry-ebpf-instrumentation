@@ -121,10 +121,19 @@ For each `LRUHash` map, it opens a temporary handle, counts the entries, and
 closes the handle. Missing metadata entries are removed after a complete ID
 walk.
 
-Entries are counted with `BPF_MAP_LOOKUP_BATCH`, which copies up to 64 KiB of
-keys and values per syscall. When the kernel does not support batch operations,
-the collector stops trying them and walks the keys with `BPF_MAP_GET_NEXT_KEY`
-instead, one syscall per entry without reading values. The same fallback
-applies to a map whose batch lookup fails. A key walk that sees more keys than
-the map can hold, because concurrent deletes restarted it, is abandoned and the
-map is not reported in that collection.
+Entries are counted in one of two ways:
+
+- `BPF_MAP_LOOKUP_BATCH` copies up to 64 KiB of keys and values per syscall
+  into a buffer that the collector reuses. It visits every bucket of the hash
+  table, including empty ones.
+- `BPF_MAP_GET_NEXT_KEY` walks the keys with one syscall per entry, without
+  reading values. The kernel skips empty buckets more cheaply.
+
+The collector uses batch lookups unless the map's previous count was below
+1/128 of its maximum entries. Maps sized for peak load that hold few entries
+are therefore walked by key. A map is counted with batch lookups the first
+time. The key walk is also used for every map when the kernel does not support
+batch operations, and for a map whose batch lookup fails. A key walk that sees
+more keys than the map can hold, because concurrent deletes restarted it, is
+abandoned. The map is then not reported in that collection, and the next
+collection uses batch lookups.
