@@ -4,8 +4,11 @@
 package rdns
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,15 +293,33 @@ func TestReverseDNS_EBPFStartError(t *testing.T) {
 		starts++
 		return nil, errors.New("no interfaces found")
 	}
+	var logs bytes.Buffer
+	defaultLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+
 	cfg := &ReverseDNS{Type: ReverseDNSEBPF, CacheLen: 255, CacheTTL: time.Minute}
 	ebpfLookup := NewEBPFLookup(t.Context(), nil, cfg)
 
-	// THEN both pipelines get the error of the only start attempt
-	for range 2 {
-		_, err := instantiateReverseDNS(t, cfg, ebpfLookup)
-		require.ErrorContains(t, err, "starting eBPF-based reverse DNS: no interfaces found")
-	}
+	// WHEN two pipelines start with an inspector that can't start
+	in1, out1 := startReverseDNS(t.Context(), t, cfg, ebpfLookup)
+	in2, out2 := startReverseDNS(t.Context(), t, cfg, ebpfLookup)
+
+	// THEN the inspector was tried once and the failure is warned once
 	assert.Equal(t, 1, starts)
+	assert.Equal(t, 1, strings.Count(logs.String(), "couldn't start eBPF-based reverse DNS"), logs.String())
+	assert.Contains(t, logs.String(), "level=WARN")
+	assert.Contains(t, logs.String(), "no interfaces found")
+
+	// AND both pipelines forward their flows without names
+	in1.Send([]*testRecord{newTestRecord()})
+	in2.Send([]*testRecord{newTestRecord()})
+	for _, out := range []<-chan []*testRecord{out1, out2} {
+		forwarded := testutil.ReadChannel(t, out, timeout)
+		require.Len(t, forwarded, 1)
+		assert.Empty(t, forwarded[0].SrcName)
+		assert.Empty(t, forwarded[0].DstName)
+	}
 }
 
 func TestReverseDNS_EBPFCacheError(t *testing.T) {

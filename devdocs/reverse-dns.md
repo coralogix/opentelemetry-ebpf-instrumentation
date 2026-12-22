@@ -18,8 +18,9 @@ stats look up endpoint IPs in that cache.
 
 OBI logs a warning for each interface that refuses the program, with the interface MTU (for veth,
 the limit depends on the peer's MTU) and the error (DNS answers received on that interface are
-missed), and one debug line with the interfaces that accepted it. If no interface accepts it, OBI
-exits with an error, which also stops the features that do not use reverse DNS.
+missed), and one debug line with the interfaces that accepted it. If no interface accepts it, or
+the program cannot start, OBI logs a warning and keeps running without reverse DNS: until OBI
+restarts, endpoints not named from Kubernetes metadata keep their IP address.
 
 ## Known limits
 
@@ -44,7 +45,9 @@ exits with an error, which also stops the features that do not use reverse DNS.
 - **Another XDP program on the interface.** An interface holds one XDP program at a time, in driver
   or generic mode. If another one is already attached, OBI's attach to that interface fails
   (`device or resource busy`, or `file exists` when the other program runs in the other mode) and is
-  not retried while OBI runs.
+  not retried while OBI runs. This includes an older OBI on the same node, for example during a
+  DaemonSet update with `maxSurge` above 0: the new OBI then runs without reverse DNS until it
+  restarts.
 - **Answers sent by the node itself.** XDP sees only received packets. An answer that a DNS server
   in the host network namespace sends to a local pod, such as NodeLocal DNSCache or the node-local
   CoreDNS of EKS Auto Mode, is only transmitted and is not parsed. A DNS server pod on the same node
@@ -58,6 +61,7 @@ exits with an error, which also stops the features that do not use reverse DNS.
   header (WireGuard, tun) nothing is parsed: the program expects one.
 - **Upstream Linux 5.9 or later.** OBI attaches the program through a BPF link (`BPF_LINK_CREATE`),
   which XDP supports from Linux 5.9. On upstream kernels before 5.9 every attach fails
-  (`invalid argument` on 5.8, `bpf_link not supported` without BPF links), and OBI exits.
+  (`invalid argument` on 5.8, `bpf_link not supported` without BPF links), and OBI runs without
+  reverse DNS.
 - **DNS messages up to 256 bytes.** Longer messages are not parsed, for example answers with many A
   records, a long CNAME chain or EDNS options.

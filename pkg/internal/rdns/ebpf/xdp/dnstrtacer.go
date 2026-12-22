@@ -55,6 +55,12 @@ func (t *tracer) Close() error {
 // It loads the BPF program, attaches it to network interfaces, and sets up the ring buffer.
 // Returns an error if any step fails.
 func newTracer(ebpfCfg *config.EBPFTracer) (*tracer, error) {
+	ifaces := ifacesToAttach()
+
+	if len(ifaces) == 0 {
+		return nil, errors.New("no interfaces to attach")
+	}
+
 	objects := BpfObjects{}
 	spec, err := LoadBpf()
 	if err != nil {
@@ -72,12 +78,6 @@ func newTracer(ebpfCfg *config.EBPFTracer) (*tracer, error) {
 	}
 
 	tracer := tracer{bpfObjects: &objects}
-
-	ifaces := ifacesToAttach()
-
-	if len(ifaces) == 0 {
-		return nil, errors.New("no interfaces to attach")
-	}
 
 	tracer.links = attachToInterfaces(tracer.bpfObjects.DnsResponseTracker, ifaces)
 

@@ -66,6 +66,8 @@ func NewEBPFLookup(ctx context.Context, ebpfCfg *config.EBPFTracer, cfgs ...*Rev
 	return l
 }
 
+// start returns a nil lookup function, and no error, when the DNS packet inspector can't start:
+// reverse DNS is optional, so OBI keeps running and reports IP addresses instead.
 func (l *EBPFLookup) start() (func(string) ([]string, error), error) {
 	l.once.Do(func() {
 		dnsCache, err := store.NewInMemory(l.cacheLen)
@@ -75,7 +77,8 @@ func (l *EBPFLookup) start() (func(string) ([]string, error), error) {
 		}
 		l.stopped, err = startDNSPacketInspector(l.ctx, dnsCache, l.ebpfCfg)
 		if err != nil {
-			l.err = fmt.Errorf("starting eBPF-based reverse DNS: %w", err)
+			rdlog().Warn("couldn't start eBPF-based reverse DNS, IP addresses are reported instead of DNS names",
+				"error", err)
 			return
 		}
 		l.lookupAddr = dnsCache.GetHostnames
@@ -131,6 +134,9 @@ func ReverseDNSProvider[T any](cfg *ReverseDNS, attrs func(T) *pipe.CommonAttrs,
 		lookupAddr, err := lookupAddrFunc(cfg, ebpfLookup)
 		if err != nil {
 			return nil, err
+		}
+		if lookupAddr == nil {
+			return swarm.Bypass(input, output)
 		}
 		// TODO: replace by a cache with fuzzy expiration time to avoid cache stampede
 		cache := expirable.NewLRU[pipe.IPAddr, string](cfg.CacheLen, nil, cfg.CacheTTL)
