@@ -1734,6 +1734,9 @@ func traceAttributesSelectorInternal(span *request.Span, optionalAttrs map[attr.
 				attrs = appendIfSet(attrs, request.DBQueryText, redisQueryText(span, sanitizeDBQueryText))
 			}
 		}
+		if span.DBBatchSize > 0 {
+			attrs = append(attrs, request.DBOperationBatchSize(span.DBBatchSize))
+		}
 		if span.Status == 1 {
 			attrs = appendIfSet(attrs, request.DBResponseStatusCode, span.DBError.ErrorCode)
 			attrs = append(attrs, attributes.DBResponseErrorAttr(optionalAttrs, span.DBError.Description)...)

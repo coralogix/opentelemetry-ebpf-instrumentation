@@ -139,7 +139,8 @@ typedef struct redis_client_req {
     u8 type; // Must be first
     u8 err;
     u16 buf_len;
-    u8 _pad[4];
+    u16 cmd_count; // commands written, a pipeline has several
+    u8 _pad[2];
     u64 start_monotime_ns;
     u64 end_monotime_ns;
     pid_info_t pid;
@@ -172,6 +173,8 @@ typedef struct tcp_req {
     enum event_source_type event_source;
     u8 _pad2[1];
     u16 protocol_flag_2;
+    u32 first_len; // bytes of the first write, req_len adds the ones before the reply
+    u8 _pad3[4];
     unsigned char buf[k_tcp_max_len];
     unsigned char rbuf[k_tcp_res_len];
     // we need this to filter traces from unsolicited processes that share the executable

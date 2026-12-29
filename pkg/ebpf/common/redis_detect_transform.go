@@ -174,6 +174,8 @@ type redisCommand struct {
 type redisReply struct {
 	status  int
 	dbError request.DBError
+	// elements is the encoded content of an array reply
+	elements []byte
 }
 
 // readRESPLine returns the bytes before the next CRLF and the offset just past it
@@ -304,19 +306,35 @@ func parseRedisCommand(buf []byte, pos int) (*redisCommand, int, bool) {
 // parseRedisCommands splits a buffer into its pipelined commands; nil means
 // the buffer isn't a command stream (how replies are told apart from commands)
 func parseRedisCommands(buf []byte) []redisCommand {
-	var cmds []redisCommand
+	stream, _ := parseRedisCommandStream(buf, len(buf))
+	return stream.cmds
+}
+
+// parseRedisCommandStream parses the commands that start in the first writeLen bytes,
+// what the client sent in one write. It also returns the captured bytes after them.
+func parseRedisCommandStream(buf []byte, writeLen int) (redisCommandStream, []byte) {
+	var s redisCommandStream
 	pos := 0
-	for pos < len(buf) && buf[pos] == '*' {
+	for pos < min(len(buf), writeLen) && buf[pos] == '*' {
 		cmd, next, ok := parseRedisCommand(buf, pos)
 		if cmd != nil {
-			cmds = append(cmds, *cmd)
+			s.cmds = append(s.cmds, *cmd)
 		}
 		if !ok {
-			break
+			// cut before the command's name: only its presence is known
+			s.more = cmd == nil
+			return s, nil
 		}
 		pos = next
 	}
-	return cmds
+
+	switch {
+	case pos >= writeLen:
+		s.total = len(s.cmds)
+	case pos == len(buf):
+		s.more = true
+	}
+	return s, buf[pos:]
 }
 
 const maxRESPDepth = 8
@@ -386,6 +404,10 @@ func parseRedisReplies(buf []byte, maxReplies int) []redisReply {
 		if t != '>' && t != '|' {
 			r := redisReply{}
 			switch t {
+			case '*':
+				if _, first, ok := readRESPLine(buf, pos); ok {
+					r.elements = buf[first:next]
+				}
 			case '-':
 				line, _, _ := readRESPLine(buf, pos)
 				dbError, known := getRedisError(line[1:])
@@ -410,6 +432,24 @@ func parseRedisReplies(buf []byte, maxReplies int) []redisReply {
 		pos = next
 	}
 	return replies
+}
+
+// trackRedisDB returns the database the commands started in, -1 when unknown, and
+// applies the changes they made to it.
+func trackRedisDB(connInfo BpfConnectionInfoT, cmds []redisCommand, dbCache *simplelru.LRU[BpfConnectionInfoT, int]) int {
+	if dbCache == nil {
+		return -1
+	}
+
+	startDB, found := dbCache.Get(connInfo)
+	if !found {
+		startDB = -1
+	}
+
+	for i := range cmds {
+		getRedisDB(connInfo, cmds[i].op, cmds[i].text, dbCache)
+	}
+	return startDB
 }
 
 func getRedisDB(connInfo BpfConnectionInfoT, op, text string, dbCache *simplelru.LRU[BpfConnectionInfoT, int]) (int, bool) {
@@ -481,28 +521,38 @@ func TCPToRedisToSpan(trace *TCPRequestInfo, op, text string, status, db int, db
 	}
 }
 
-func ReadGoRedisRequestIntoSpan(parseCtx *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
+func ReadGoRedisRequestIntoSpan(_ *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
 	event, err := ReinterpretCast[GoRedisClientInfo](record.RawSample)
 	if err != nil {
 		return request.Span{}, true, err
 	}
 
-	cmds := parseRedisCommands(event.Buf[:min(int(event.BufLen), len(event.Buf))])
-	if len(cmds) == 0 {
+	stream := goRedisCommandStream(event)
+
+	var span request.Span
+	switch {
+	case stream.isBatch():
+		op := redisBatchOperation(stream, nil)
+		span = goRedisSpan(event, op.op, op.text, op.sanitizedText)
+		span.DBBatchSize = op.batchSize
+	case len(stream.cmds) == 0:
 		// We know it's redis request here, it just didn't complete correctly
 		event.Err = 1
-		return goRedisSpan(event, "", "", ""), false, nil
+		span = goRedisSpan(event, "", "", "")
+	default:
+		cmd := &stream.cmds[0]
+		span = goRedisSpan(event, cmd.op, cmd.text, cmd.sanitizedText)
 	}
 
-	spans := make([]request.Span, 0, len(cmds))
-	for i := range cmds {
-		spans = append(spans, goRedisSpan(event, cmds[i].op, cmds[i].text, cmds[i].sanitizedText))
-	}
-	if len(spans) > 1 {
-		detachExtraSpans(spans[1:])
-		parseCtx.emitExtraSpans(spans[1:]...)
-	}
-	return spans[0], false, nil
+	return span, false, nil
+}
+
+// goRedisCommandStream limits the captured write buffer to the commands of this
+// request: what follows them is left over from earlier ones.
+func goRedisCommandStream(event *GoRedisClientInfo) redisCommandStream {
+	cmds := parseRedisCommands(event.Buf[:min(int(event.BufLen), len(event.Buf))])
+	total := max(int(event.CmdCount), 1)
+	return redisCommandStream{cmds: cmds[:min(total, len(cmds))], total: total}
 }
 
 func goRedisSpan(event *GoRedisClientInfo, op, text, sanitizedText string) request.Span {

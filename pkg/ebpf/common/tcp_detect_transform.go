@@ -475,49 +475,44 @@ func matchRedis(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffer
 		return request.Span{}, false, false, nil
 	}
 
-	cmds := parseRedisCommands(requestBuffer.UnsafeView())
+	stream, later := parseRedisCommandStream(requestBuffer.UnsafeView(), int(event.FirstLen))
 	reversed := false
 
 	// mid-flight attach can swap buffer roles (blocking-command replies arrive
 	// receive-first); the side holding a known command word wins
-	if len(cmds) == 0 || !isKnownRedisOp(cmds[0].op) {
-		if respCmds := parseRedisCommands(responseBuffer.UnsafeView()); len(respCmds) > 0 &&
-			(len(cmds) == 0 || isKnownRedisOp(respCmds[0].op)) {
-			cmds = respCmds
+	if len(stream.cmds) == 0 || !isKnownRedisOp(stream.cmds[0].op) {
+		respBuf := responseBuffer.UnsafeView()
+		if respStream, _ := parseRedisCommandStream(respBuf, len(respBuf)); len(respStream.cmds) > 0 &&
+			(len(stream.cmds) == 0 || isKnownRedisOp(respStream.cmds[0].op)) {
+			stream, later = respStream, nil
 			reversed = true
 			reverseTCPEvent(event)
 		}
 	}
 
-	if len(cmds) == 0 {
+	if len(stream.cmds) == 0 {
 		return request.Span{}, true, true, nil // redis reply traffic with no command to attribute
 	}
+
+	// Separate writes can be calls of different users of the connection, not a pipeline
+	laterCmds := parseRedisCommands(later)
 
 	// reversed events pair the commands with a stale reply, so statuses are unknowable
 	var replies []redisReply
 	if !reversed {
-		replies = parseRedisReplies(responseBuffer.UnsafeView(), len(cmds))
+		replies = parseRedisReplies(responseBuffer.UnsafeView(), len(stream.cmds)+len(laterCmds))
 	}
+	streamReplies := replies[:min(len(stream.cmds), len(replies))]
+	laterReplies := replies[len(streamReplies):]
 
-	spans := make([]request.Span, 0, len(cmds))
-	for i := range cmds {
-		cmd := &cmds[i]
-
-		status := 0
-		var redisErr request.DBError
-		if i < len(replies) {
-			status, redisErr = replies[i].status, replies[i].dbError
-		}
-
-		db, found := getRedisDB(event.ConnInfo, cmd.op, cmd.text, parseCtx.redisDBCache)
-		if !found {
-			db = -1 // if we don't have the db in cache, we assume it's not set
-		}
-
-		span := TCPToRedisToSpan(event, cmd.op, cmd.text, status, db, redisErr)
-		span.DBQueryTextSanitized = cmd.sanitizedText
-		spans = append(spans, span)
+	var spans []request.Span
+	if event.Direction != directionRecv && stream.isBatch() {
+		db := trackRedisDB(event.ConnInfo, stream.cmds, parseCtx.redisDBCache)
+		spans = append(spans, redisSpan(event, redisBatchOperation(stream, streamReplies), db))
+	} else {
+		spans = redisCommandSpans(parseCtx, event, stream.cmds, streamReplies)
 	}
+	spans = append(spans, redisCommandSpans(parseCtx, event, laterCmds, laterReplies)...)
 
 	if len(spans) > 1 {
 		detachExtraSpans(spans[1:])
@@ -525,6 +520,28 @@ func matchRedis(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffer
 	}
 
 	return spans[0], false, true, nil
+}
+
+func redisCommandSpans(parseCtx *EBPFParseContext, event *TCPRequestInfo, cmds []redisCommand, replies []redisReply) []request.Span {
+	spans := make([]request.Span, 0, len(cmds))
+	for i := range cmds {
+		op := redisOperation{redisCommand: cmds[i]}
+
+		if i < len(replies) {
+			op.status, op.dbError = replies[i].status, replies[i].dbError
+		}
+
+		db := trackRedisDB(event.ConnInfo, cmds[i:i+1], parseCtx.redisDBCache)
+		spans = append(spans, redisSpan(event, op, db))
+	}
+	return spans
+}
+
+func redisSpan(event *TCPRequestInfo, op redisOperation, db int) request.Span {
+	span := TCPToRedisToSpan(event, op.op, op.text, op.status, db, op.dbError)
+	span.DBQueryTextSanitized = op.sanitizedText
+	span.DBBatchSize = op.batchSize
+	return span
 }
 
 func matchMemcached(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffer, responseBuffer *largebuf.LargeBuffer) (request.Span, bool, bool, error) {
