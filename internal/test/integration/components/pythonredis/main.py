@@ -137,7 +137,7 @@ def redis_pipeline():
 
     return 'done', 200
 
-# Batches on connections of their own
+# Batches on connections of their own, so that OBI sees each one from its start
 @app.get("/redis-batches")
 def redis_batches():
     cli = redis.Redis(host='redis', port=6379, decode_responses=True)
@@ -179,6 +179,20 @@ def redis_shared_connection():
         conn.read_response()
     cli.connection_pool.release(conn)
     cli.close()
+    return 'done'
+
+
+# Connected while the module loads, before the server's port is open and OBI attaches
+early_cli = redis.Redis(host='redis', port=6379, decode_responses=True)
+try:
+    early_cli.ping()
+except redis.RedisError:
+    pass
+
+
+@app.get("/redis-early-connection")
+def redis_early_connection():
+    early_cli.getrange('obi-early', 0, 1)
     return 'done'
 
 

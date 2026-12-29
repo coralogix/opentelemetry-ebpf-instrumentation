@@ -96,6 +96,30 @@ int GUARDED_PROG(obi_uprobe_redis_process_ret, struct pt_regs *, ctx) {
     return 0;
 }
 
+// github.com/redis/go-redis/v9.(*baseClient).initConn
+// func (c *baseClient) initConn(ctx context.Context, cn *pool.Conn) error
+// Sends the handshake of a new connection from the calling goroutine.
+SEC("uprobe/redis_init_conn")
+int GUARDED_PROG(obi_uprobe_redis_init_conn, struct pt_regs *, ctx) {
+    go_addr_key_t g_key = {};
+    go_addr_key_from_id(&g_key, GOROUTINE_PTR(ctx));
+
+    const u8 new_conn = 1;
+    bpf_map_update_elem(&redis_new_conns, &g_key, &new_conn, BPF_ANY);
+
+    return 0;
+}
+
+SEC("uprobe/redis_init_conn")
+int GUARDED_PROG(obi_uprobe_redis_init_conn_ret, struct pt_regs *, ctx) {
+    go_addr_key_t g_key = {};
+    go_addr_key_from_id(&g_key, GOROUTINE_PTR(ctx));
+
+    bpf_map_delete_elem(&redis_new_conns, &g_key);
+
+    return 0;
+}
+
 // github.com/redis/go-redis/v9/internal/proto.(*Writer).WriteArgs
 // func (w *Writer) WriteArgs(args []interface{}) error
 // Runs once per command. The write buffer alone can't tell how many were written:
@@ -141,6 +165,10 @@ int GUARDED_PROG(obi_uprobe_redis_with_writer, struct pt_regs *, ctx) {
 
         // a retry writes the commands again
         req->cmd_count = 0;
+
+        if (bpf_map_delete_elem(&redis_new_conns, &g_key) == 0) {
+            req->new_conn = 1;
+        }
 
         bpf_probe_read(&bw_ptr,
                        sizeof(void *),

@@ -434,9 +434,24 @@ func parseRedisReplies(buf []byte, maxReplies int) []redisReply {
 	return replies
 }
 
+const redisDefaultDB = 0
+
+// startRedisDB records the database a new connection starts with. A capture that
+// lacks part of the connection's first commands may hide a SELECT.
+func startRedisDB(connInfo BpfConnectionInfoT, allSeen bool, dbCache *simplelru.LRU[BpfConnectionInfoT, int]) {
+	if dbCache == nil {
+		return
+	}
+	if allSeen {
+		dbCache.Add(connInfo, redisDefaultDB)
+	} else {
+		dbCache.Remove(connInfo)
+	}
+}
+
 // trackRedisDB returns the database the commands started in, -1 when unknown, and
 // applies the changes they made to it.
-func trackRedisDB(connInfo BpfConnectionInfoT, cmds []redisCommand, dbCache *simplelru.LRU[BpfConnectionInfoT, int]) int {
+func trackRedisDB(connInfo BpfConnectionInfoT, cmds []redisCommand, replies []redisReply, dbCache *simplelru.LRU[BpfConnectionInfoT, int]) int {
 	if dbCache == nil {
 		return -1
 	}
@@ -447,6 +462,9 @@ func trackRedisDB(connInfo BpfConnectionInfoT, cmds []redisCommand, dbCache *sim
 	}
 
 	for i := range cmds {
+		if i < len(replies) && replies[i].dbError.Description != "" {
+			continue
+		}
 		getRedisDB(connInfo, cmds[i].op, cmds[i].text, dbCache)
 	}
 	return startDB
@@ -468,6 +486,8 @@ func getRedisDB(connInfo BpfConnectionInfoT, op, text string, dbCache *simplelru
 				}
 			}
 		}
+	case strings.EqualFold(op, "RESET"):
+		dbCache.Add(connInfo, redisDefaultDB)
 	case strings.EqualFold(op, "QUIT"):
 		dbCache.Remove(connInfo)
 	}
@@ -521,13 +541,22 @@ func TCPToRedisToSpan(trace *TCPRequestInfo, op, text string, status, db int, db
 	}
 }
 
-func ReadGoRedisRequestIntoSpan(_ *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
+func ReadGoRedisRequestIntoSpan(parseCtx *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
 	event, err := ReinterpretCast[GoRedisClientInfo](record.RawSample)
 	if err != nil {
 		return request.Span{}, true, err
 	}
 
 	stream := goRedisCommandStream(event)
+
+	dbCache := parseCtx.redisDBCache
+	if event.Conn == (BpfConnectionInfoT{}) {
+		dbCache = nil // connections that could not be resolved would share one entry
+	}
+	if event.NewConn != 0 {
+		startRedisDB(event.Conn, stream.complete(), dbCache)
+	}
+	db := trackRedisDB(event.Conn, stream.cmds, nil, dbCache)
 
 	var span request.Span
 	switch {
@@ -544,6 +573,9 @@ func ReadGoRedisRequestIntoSpan(_ *EBPFParseContext, record *ringbuf.Record) (re
 		span = goRedisSpan(event, cmd.op, cmd.text, cmd.sanitizedText)
 	}
 
+	if db >= 0 {
+		span.DBNamespace = strconv.Itoa(db)
+	}
 	return span, false, nil
 }
 

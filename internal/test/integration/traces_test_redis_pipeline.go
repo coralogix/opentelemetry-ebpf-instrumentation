@@ -47,13 +47,14 @@ func testTracesRedisBatches(t *testing.T) {
 	const batches = 4
 	trace := redisRequestTrace(t, "/redis-batches", batches)
 
+	defaultDB := jaeger.Tag{Key: "db.namespace", Type: "string", Value: "0"}
 	size := func(n int) jaeger.Tag {
 		return jaeger.Tag{Key: "db.operation.batch.size", Type: "int64", Value: float64(n)}
 	}
 
-	assertRedisSpan(t, trace, "PIPELINE SET", size(3))
-	assertRedisSpan(t, trace, "MULTI INCRBY", size(2))
-	assertRedisSpan(t, trace, "PIPELINE", size(2),
+	assertRedisSpan(t, trace, "PIPELINE SET", size(3), defaultDB)
+	assertRedisSpan(t, trace, "MULTI INCRBY", size(2), defaultDB)
+	assertRedisSpan(t, trace, "PIPELINE", size(2), defaultDB,
 		jaeger.Tag{Key: "error.type", Type: "string", Value: "WRONGTYPE"},
 		jaeger.Tag{Key: "db.response.status_code", Type: "string", Value: "WRONGTYPE"},
 	)
@@ -70,6 +71,18 @@ func testTracesRedisSharedConnection(t *testing.T) {
 	trace := redisRequestTrace(t, "/redis-shared-connection", calls)
 	assert.Len(t, trace.FindByOperationName("TTL", "client"), calls)
 	assert.Empty(t, trace.FindByOperationName("PIPELINE TTL", "client"))
+}
+
+// OBI can't tell the database of a connection it didn't see from its start.
+func testTracesRedisEarlyConnection(t *testing.T) {
+	ti.DoHTTPGet(t, "http://localhost:8381/redis-early-connection", 200)
+
+	trace := redisRequestTrace(t, "/redis-early-connection", 1)
+	spans := trace.FindByOperationName("GETRANGE", "client")
+	require.Len(t, spans, 1)
+
+	_, found := jaeger.FindIn(spans[0].Tags, "db.namespace")
+	assert.False(t, found, "the database of an already open connection is unknown")
 }
 
 // The background loop pipelines its commands with no request behind them, so the

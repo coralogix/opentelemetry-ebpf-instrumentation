@@ -27,7 +27,7 @@ type redisCommandStream struct {
 
 // complete reports whether every command sent is in cmds
 func (s *redisCommandStream) complete() bool {
-	return s.total == len(s.cmds)
+	return !s.more && s.total == len(s.cmds)
 }
 
 func (s *redisCommandStream) isBatch() bool {

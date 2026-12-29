@@ -495,24 +495,29 @@ func matchRedis(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffer
 	}
 
 	// Separate writes can be calls of different users of the connection, not a pipeline
-	laterCmds := parseRedisCommands(later)
+	laterStream, _ := parseRedisCommandStream(later, len(later))
 
 	// reversed events pair the commands with a stale reply, so statuses are unknowable
 	var replies []redisReply
 	if !reversed {
-		replies = parseRedisReplies(responseBuffer.UnsafeView(), len(stream.cmds)+len(laterCmds))
+		replies = parseRedisReplies(responseBuffer.UnsafeView(), len(stream.cmds)+len(laterStream.cmds))
 	}
 	streamReplies := replies[:min(len(stream.cmds), len(replies))]
 	laterReplies := replies[len(streamReplies):]
 
+	if event.NewConn {
+		allSeen := stream.complete() && laterStream.complete() && int(event.ReqLen) <= requestBuffer.Len()
+		startRedisDB(event.ConnInfo, allSeen, parseCtx.redisDBCache)
+	}
+
 	var spans []request.Span
 	if event.Direction != directionRecv && stream.isBatch() {
-		db := trackRedisDB(event.ConnInfo, stream.cmds, parseCtx.redisDBCache)
+		db := trackRedisDB(event.ConnInfo, stream.cmds, streamReplies, parseCtx.redisDBCache)
 		spans = append(spans, redisSpan(event, redisBatchOperation(stream, streamReplies), db))
 	} else {
 		spans = redisCommandSpans(parseCtx, event, stream.cmds, streamReplies)
 	}
-	spans = append(spans, redisCommandSpans(parseCtx, event, laterCmds, laterReplies)...)
+	spans = append(spans, redisCommandSpans(parseCtx, event, laterStream.cmds, laterReplies)...)
 
 	if len(spans) > 1 {
 		detachExtraSpans(spans[1:])
@@ -527,11 +532,13 @@ func redisCommandSpans(parseCtx *EBPFParseContext, event *TCPRequestInfo, cmds [
 	for i := range cmds {
 		op := redisOperation{redisCommand: cmds[i]}
 
+		var reply []redisReply
 		if i < len(replies) {
+			reply = replies[i : i+1]
 			op.status, op.dbError = replies[i].status, replies[i].dbError
 		}
 
-		db := trackRedisDB(event.ConnInfo, cmds[i:i+1], parseCtx.redisDBCache)
+		db := trackRedisDB(event.ConnInfo, cmds[i:i+1], reply, parseCtx.redisDBCache)
 		spans = append(spans, redisSpan(event, op, db))
 	}
 	return spans

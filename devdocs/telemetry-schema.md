@@ -330,6 +330,12 @@ section empty once drained.
   Commands written separately on a shared connection keep a span each. Clients that merge the
   commands of several callers into one write (auto-pipelining) report them as one pipeline.
 - go-redis spans no longer include commands left in the client's write buffer by earlier requests.
+- With the opt-in Redis database cache (`ebpf.redis_db_cache.enabled`,
+  `capture.instrumentation.redis.db_cache.enabled` in Config v2), Redis client spans and
+  `db.client.operation.duration` report `db.namespace` `0` on connections that OBI saw opening and
+  that selected no other database. It is still omitted for connections opened before OBI attached.
+  go-redis spans report `db.namespace` for the first time. For other clients, a failed `SELECT`
+  no longer changes the reported database.
 
 ## Hosting notes
 

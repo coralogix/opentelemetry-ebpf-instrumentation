@@ -35,6 +35,8 @@ expected:
               value: redis
             - key: server.port
               value: "6379"
+            - key: db.namespace
+              value: "0"
     - traceql: '{ .db.operation.name = "PIPELINE set" && .db.system.name = "redis" }'
       match_spans:
         - name: PIPELINE set
@@ -45,6 +47,8 @@ expected:
               value: "2"
             - key: db.query.text
               value: set obi-pipeline-1 rocks; set obi-pipeline-2 rocks
+            - key: db.namespace
+              value: "0"
     - traceql: '{ .db.operation.name = "MULTI incr" && .db.system.name = "redis" }'
       match_spans:
         - name: MULTI incr

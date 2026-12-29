@@ -24,6 +24,7 @@ type redisExchange struct {
 	req     []byte
 	resp    string
 	sentLen int // bytes of the client's write, defaults to len(req)
+	newConn bool
 }
 
 func newRedisDBTestContext(t *testing.T) (*EBPFParseContext, *[]request.Span) {
@@ -42,6 +43,7 @@ func matchRedisExchange(t *testing.T, ctx *EBPFParseContext, x redisExchange) re
 	t.Helper()
 	event := makeRedisTCPEvent(directionSend)
 	event.FirstLen = uint32(max(x.sentLen, len(x.req)))
+	event.NewConn = x.newConn
 
 	span, ignore, matched, err := matchRedis(ctx, event,
 		largebuf.NewLargeBufferFrom(x.req), largebuf.NewLargeBufferFrom([]byte(x.resp)))
@@ -304,9 +306,109 @@ func TestRedisClientBatchTracksDB(t *testing.T) {
 	assert.Equal(t, "4", namespace(get))
 }
 
-func goRedisRecord(t *testing.T, buf []byte, cmdCount uint16) *ringbuf.Record {
+func TestRedisDefaultDB(t *testing.T) {
+	get := redisExchange{req: respArray("GET", "k"), resp: "$-1\r\n"}
+	first := func(x redisExchange) redisExchange {
+		x.newConn = true
+		return x
+	}
+	command := func(resp string, args ...string) redisExchange {
+		return redisExchange{req: respArray(args...), resp: resp}
+	}
+
+	tests := []struct {
+		name      string
+		exchanges []redisExchange
+		want      []string
+	}{
+		{
+			name:      "connection seen from its start",
+			exchanges: []redisExchange{first(get), get},
+			want:      []string{"0", "0"},
+		},
+		{
+			name:      "connection already open at attach",
+			exchanges: []redisExchange{get, get},
+			want:      []string{"", ""},
+		},
+		{
+			name:      "select on an open connection",
+			exchanges: []redisExchange{command("+OK\r\n", "SELECT", "2"), get},
+			want:      []string{"", "2"},
+		},
+		{
+			name:      "select on a new connection",
+			exchanges: []redisExchange{first(command("+OK\r\n", "SELECT", "2")), get},
+			want:      []string{"0", "2"},
+		},
+		{
+			name:      "failed select",
+			exchanges: []redisExchange{first(command("-ERR DB index is out of range\r\n", "SELECT", "99")), get},
+			want:      []string{"0", "0"},
+		},
+		{
+			name:      "reset goes back to the default",
+			exchanges: []redisExchange{command("+OK\r\n", "SELECT", "2"), command("+RESET\r\n", "RESET"), get},
+			want:      []string{"", "2", "0"},
+		},
+		{
+			name: "select inside a pipeline",
+			exchanges: []redisExchange{first(redisExchange{
+				req:  respPipeline(respArray("CLIENT", "SETNAME", "x"), respArray("SELECT", "4")),
+				resp: "+OK\r\n+OK\r\n",
+			}), get},
+			want: []string{"0", "4"},
+		},
+		{
+			name: "first commands truncated, they may hide a select",
+			exchanges: []redisExchange{first(redisExchange{
+				req: respPipeline(respArray("CLIENT", "SETNAME", "x")), sentLen: 500, resp: "+OK\r\n",
+			}), get},
+			want: []string{"", ""},
+		},
+		{
+			name:      "a new connection reuses the address of an old one",
+			exchanges: []redisExchange{command("+OK\r\n", "SELECT", "2"), first(get)},
+			want:      []string{"", "0"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, _ := newRedisDBTestContext(t)
+			var got []string
+			for _, x := range tt.exchanges {
+				got = append(got, matchRedisExchange(t, ctx, x).DBNamespace)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("second write truncated, it may hide a select", func(t *testing.T) {
+		ctx, _ := newRedisDBTestContext(t)
+		event := makeRedisTCPEvent(directionSend)
+		event.NewConn = true
+		event.FirstLen = uint32(len(get.req))
+		event.ReqLen = event.FirstLen + 500
+
+		_, _, _, err := matchRedis(ctx, event,
+			largebuf.NewLargeBufferFrom(get.req), largebuf.NewLargeBufferFrom([]byte(get.resp)))
+		require.NoError(t, err)
+		assert.Empty(t, matchRedisExchange(t, ctx, get).DBNamespace)
+	})
+
+	t.Run("tracking disabled", func(t *testing.T) {
+		ctx := NewEBPFParseContext(nil, nil, nil)
+		assert.Empty(t, matchRedisExchange(t, ctx, first(get)).DBNamespace)
+	})
+}
+
+func goRedisRecord(t *testing.T, buf []byte, cmdCount uint16, newConn bool) *ringbuf.Record {
 	t.Helper()
 	event := GoRedisClientInfo{Type: EventTypeGoRedis, CmdCount: cmdCount}
+	if newConn {
+		event.NewConn = 1
+	}
 	event.Conn.S_port, event.Conn.D_port = 51234, 6379
 	// the probe copies the whole write buffer, whatever its content
 	copy(event.Buf[:], buf)
@@ -359,7 +461,7 @@ func TestGoRedisBatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, extra := newRedisDBTestContext(t)
-			span, ignore, err := ReadGoRedisRequestIntoSpan(ctx, goRedisRecord(t, tt.buf, tt.cmdCount))
+			span, ignore, err := ReadGoRedisRequestIntoSpan(ctx, goRedisRecord(t, tt.buf, tt.cmdCount, true))
 			require.NoError(t, err)
 			assert.False(t, ignore)
 			assert.Empty(t, *extra)
@@ -369,4 +471,31 @@ func TestGoRedisBatch(t *testing.T) {
 			assert.Equal(t, tt.text, span.Path)
 		})
 	}
+}
+
+func TestGoRedisDefaultDB(t *testing.T) {
+	ctx, _ := newRedisDBTestContext(t)
+	namespace := func(newConn bool, args ...string) string {
+		span, _, err := ReadGoRedisRequestIntoSpan(ctx, goRedisRecord(t, respArray(args...), 1, newConn))
+		require.NoError(t, err)
+		return span.DBNamespace
+	}
+
+	assert.Empty(t, namespace(false, "get", "k"), "already open at attach")
+	assert.Equal(t, "0", namespace(true, "get", "k"))
+	assert.Equal(t, "0", namespace(false, "select", "3"))
+	assert.Equal(t, "3", namespace(false, "get", "k"))
+}
+
+func TestGoRedisUnknownConnectionHasNoDB(t *testing.T) {
+	ctx, _ := newRedisDBTestContext(t)
+	record := goRedisRecord(t, respArray("get", "k"), 1, true)
+	event, err := ReinterpretCast[GoRedisClientInfo](record.RawSample)
+	require.NoError(t, err)
+	event.Conn = BpfConnectionInfoT{}
+
+	span, _, err := ReadGoRedisRequestIntoSpan(ctx, record)
+	require.NoError(t, err)
+	assert.Empty(t, span.DBNamespace)
+	assert.Zero(t, ctx.redisDBCache.Len())
 }

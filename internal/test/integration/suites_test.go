@@ -1040,6 +1040,7 @@ func TestSuite_PythonRedisPipeline(t *testing.T) {
 	t.Run("Redis pipeline traces", testTracesRedisPipeline)
 	t.Run("Redis batches", testTracesRedisBatches)
 	t.Run("Redis calls sharing a connection", testTracesRedisSharedConnection)
+	t.Run("Redis connection opened before OBI attaches", testTracesRedisEarlyConnection)
 	t.Run("Redis pipeline traces without a parent", testTracesRedisPipelineNoParent)
 	t.Run("Redis fetch in a request", testTracesRedisFetchInRequest)
 	runWeaverValidation(t)
