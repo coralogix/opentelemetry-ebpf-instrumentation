@@ -35,6 +35,8 @@ expected:
               value: redis
             - key: server.port
               value: "6379"
+            - key: db.namespace
+              value: "0"
   metrics:
     - promql: db_client_operation_duration_seconds_sum{db_operation_name="get", db_system_name="redis"}
       value: '> 0'

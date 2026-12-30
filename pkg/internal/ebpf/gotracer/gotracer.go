@@ -2087,6 +2087,10 @@ func (p *Tracer) GoProbes() map[string][]*ebpfcommon.ProbeDesc {
 			Start: p.bpfObjects.ObiUprobeRedisWithWriter,
 			End:   p.bpfObjects.ObiUprobeRedisWithWriterRet,
 		}},
+		"github.com/redis/go-redis/v9.(*baseClient).initConn": {{
+			Start: p.bpfObjects.ObiUprobeRedisInitConn,
+			End:   p.bpfObjects.ObiUprobeRedisInitConnRet,
+		}},
 		"github.com/redis/go-redis/v9.(*baseClient)._process": {{
 			Start: p.bpfObjects.ObiUprobeRedisProcess,
 			End:   p.bpfObjects.ObiUprobeRedisProcessRet,

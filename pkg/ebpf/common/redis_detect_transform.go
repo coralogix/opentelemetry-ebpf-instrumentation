@@ -510,7 +510,18 @@ func ReadGoRedisRequestIntoSpan(parseCtx *EBPFParseContext, record *ringbuf.Reco
 		return request.Span{}, true, err
 	}
 
-	cmds := parseRedisCommands(event.Buf[:min(int(event.BufLen), len(event.Buf))])
+	buf := event.Buf[:min(int(event.BufLen), len(event.Buf))]
+	cmds, end := parseRedisCommandsEnd(buf)
+
+	dbCache := parseCtx.redisDBCache
+	if event.Conn == (BpfConnectionInfoT{}) {
+		dbCache = nil // connections that could not be resolved would share one entry
+	}
+	if event.NewConn != 0 {
+		// the unused rest of a new connection's write buffer is zeroed
+		startRedisDB(event.Conn, end < len(buf) && buf[end] == 0, dbCache)
+	}
+
 	if len(cmds) == 0 {
 		// We know it's redis request here, it just didn't complete correctly
 		event.Err = 1
@@ -519,7 +530,11 @@ func ReadGoRedisRequestIntoSpan(parseCtx *EBPFParseContext, record *ringbuf.Reco
 
 	spans := make([]request.Span, 0, len(cmds))
 	for i := range cmds {
-		spans = append(spans, goRedisSpan(event, cmds[i].op, cmds[i].text, cmds[i].sanitizedText))
+		span := goRedisSpan(event, cmds[i].op, cmds[i].text, cmds[i].sanitizedText)
+		if db, found := getRedisDB(event.Conn, cmds[i].op, cmds[i].text, dbCache); found {
+			span.DBNamespace = strconv.Itoa(db)
+		}
+		spans = append(spans, span)
 	}
 	if len(spans) > 1 {
 		detachExtraSpans(spans[1:])

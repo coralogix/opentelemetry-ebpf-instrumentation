@@ -5,12 +5,15 @@ package ebpfcommon
 
 import (
 	"bytes"
+	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.opentelemetry.io/obi/pkg/ebpf/ringbuf"
 	"go.opentelemetry.io/obi/pkg/internal/largebuf"
 )
 
@@ -137,4 +140,46 @@ func TestRedisDefaultDB(t *testing.T) {
 	t.Run("tracking disabled", func(t *testing.T) {
 		assert.Empty(t, redisNamespace(t, NewEBPFParseContext(nil, nil, nil), first(get)))
 	})
+}
+
+func goRedisDBEvent(newConn bool, args ...string) GoRedisClientInfo {
+	event := GoRedisClientInfo{Type: EventTypeGoRedis}
+	if newConn {
+		event.NewConn = 1
+	}
+	event.Conn.S_port, event.Conn.D_port = 51234, 6379
+	// the probe copies the whole write buffer, whatever its content
+	copy(event.Buf[:], respArray(args...))
+	event.BufLen = uint16(len(event.Buf))
+	return event
+}
+
+func goRedisNamespace(t *testing.T, ctx *EBPFParseContext, event GoRedisClientInfo) string {
+	t.Helper()
+	var raw bytes.Buffer
+	require.NoError(t, binary.Write(&raw, binary.LittleEndian, &event))
+	span, _, err := ReadGoRedisRequestIntoSpan(ctx, &ringbuf.Record{RawSample: raw.Bytes()})
+	require.NoError(t, err)
+	return span.DBNamespace
+}
+
+func TestGoRedisDefaultDB(t *testing.T) {
+	ctx := newRedisDBContext(t)
+
+	assert.Empty(t, goRedisNamespace(t, ctx, goRedisDBEvent(false, "get", "k")), "already open at attach")
+	assert.Equal(t, "0", goRedisNamespace(t, ctx, goRedisDBEvent(true, "get", "k")))
+	assert.Equal(t, "0", goRedisNamespace(t, ctx, goRedisDBEvent(false, "select", "3")))
+	assert.Equal(t, "3", goRedisNamespace(t, ctx, goRedisDBEvent(false, "get", "k")))
+
+	truncated := goRedisDBEvent(true, "hello", "3", "auth", "user", strings.Repeat("x", len(GoRedisClientInfo{}.Buf)))
+	assert.Empty(t, goRedisNamespace(t, ctx, truncated), "the commands not captured may hide a select")
+}
+
+func TestGoRedisUnknownConnectionHasNoDB(t *testing.T) {
+	ctx := newRedisDBContext(t)
+	event := goRedisDBEvent(true, "get", "k")
+	event.Conn = BpfConnectionInfoT{}
+
+	assert.Empty(t, goRedisNamespace(t, ctx, event))
+	assert.Zero(t, ctx.redisDBCache.Len())
 }

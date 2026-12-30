@@ -23,3 +23,11 @@ struct {
     __type(value, void *);      // the *Conn
     __uint(max_entries, MAX_CONCURRENT_REQUESTS);
 } redis_writes SEC(".maps");
+
+// goroutines in the handshake of a connection that hasn't sent a request yet
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, go_addr_key_t); // key: goroutine id
+    __type(value, u8);
+    __uint(max_entries, MAX_CONCURRENT_REQUESTS);
+} redis_new_conns SEC(".maps");
