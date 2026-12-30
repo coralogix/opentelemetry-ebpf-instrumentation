@@ -4,6 +4,9 @@
 package ebpfcommon
 
 import (
+	"bytes"
+	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
@@ -11,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app/request"
+	"go.opentelemetry.io/obi/pkg/ebpf/ringbuf"
 	"go.opentelemetry.io/obi/pkg/internal/largebuf"
 )
 
@@ -298,4 +302,71 @@ func TestRedisClientBatchTracksDB(t *testing.T) {
 	assert.Empty(t, namespace(respArray("SELECT", "2")))
 	assert.Equal(t, "2", namespace(respPipeline(get, respArray("SELECT", "4"))), "the database it started in")
 	assert.Equal(t, "4", namespace(get))
+}
+
+func goRedisRecord(t *testing.T, buf []byte, cmdCount uint16) *ringbuf.Record {
+	t.Helper()
+	event := GoRedisClientInfo{Type: EventTypeGoRedis, CmdCount: cmdCount}
+	event.Conn.S_port, event.Conn.D_port = 51234, 6379
+	// the probe copies the whole write buffer, whatever its content
+	copy(event.Buf[:], buf)
+	event.BufLen = uint16(len(event.Buf))
+
+	var raw bytes.Buffer
+	require.NoError(t, binary.Write(&raw, binary.LittleEndian, &event))
+	return &ringbuf.Record{RawSample: raw.Bytes()}
+}
+
+func TestGoRedisBatch(t *testing.T) {
+	set1, set2 := respArray("set", "k1", "v1"), respArray("set", "k2", "v2")
+
+	tests := []struct {
+		name     string
+		buf      []byte
+		cmdCount uint16
+		op       string
+		text     string
+		size     int
+		status   int
+	}{
+		{name: "single command", buf: set1, cmdCount: 1, op: "set", text: "set k1 v1"},
+		{
+			name: "single command over the bytes of an earlier pipeline",
+			buf:  respPipeline(set1, set2), cmdCount: 1, op: "set", text: "set k1 v1",
+		},
+		{
+			name: "pipeline over the bytes of a longer one",
+			buf:  respPipeline(set1, set2, respArray("get", "k1")), cmdCount: 2,
+			op: "PIPELINE set", text: "set k1 v1; set k2 v2", size: 2,
+		},
+		{
+			name: "transaction",
+			buf:  respPipeline(respArray("multi"), set1, set2, respArray("exec")), cmdCount: 4,
+			op: "MULTI set", text: "set k1 v1; set k2 v2", size: 2,
+		},
+		{
+			name: "truncated pipeline keeps its size",
+			buf:  bytes.Repeat(set1, 20), cmdCount: 20, op: "PIPELINE",
+			text: strings.Repeat("set k1 v1; ", 8) + "set k1", size: 20,
+		},
+		{
+			name: "pipeline whose start left the write buffer",
+			buf:  []byte("rest of a value\r\n"), cmdCount: 3, op: "PIPELINE", size: 3,
+		},
+		{name: "unreadable single command", buf: []byte("rest of a value\r\n"), cmdCount: 1, status: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, extra := newRedisDBTestContext(t)
+			span, ignore, err := ReadGoRedisRequestIntoSpan(ctx, goRedisRecord(t, tt.buf, tt.cmdCount))
+			require.NoError(t, err)
+			assert.False(t, ignore)
+			assert.Empty(t, *extra)
+			assert.Equal(t, tt.op, span.Method)
+			assert.Equal(t, tt.size, span.DBBatchSize)
+			assert.Equal(t, tt.status, span.Status)
+			assert.Equal(t, tt.text, span.Path)
+		})
+	}
 }
