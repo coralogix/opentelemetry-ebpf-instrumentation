@@ -326,10 +326,10 @@ section empty once drained.
   otherwise, and `db.operation.batch.size` is the number of commands. `db.query.text` joins the
   commands with semicolons. `db.client.operation.duration` counts the batch as one operation, so its
   count drops and its `db.operation.name` values change for pipelined traffic: update queries and
-  alerts that match single command names. Single commands, server
-  spans and go-redis spans are unchanged.
+  alerts that match single command names. Single commands and server spans are unchanged.
   Commands written separately on a shared connection keep a span each. Clients that merge the
   commands of several callers into one write (auto-pipelining) report them as one pipeline.
+- go-redis spans no longer include commands left in the client's write buffer by earlier requests.
 
 ## Hosting notes
 
