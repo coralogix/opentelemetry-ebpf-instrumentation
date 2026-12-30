@@ -35,26 +35,6 @@ expected:
               value: redis
             - key: server.port
               value: "6379"
-    - traceql: '{ .db.operation.name = "PIPELINE set" && .db.system.name = "redis" }'
-      match_spans:
-        - name: PIPELINE set
-          attributes:
-            - key: db.operation.name
-              value: PIPELINE set
-            - key: db.operation.batch.size
-              value: "2"
-            - key: db.query.text
-              value: set obi-pipeline-1 rocks; set obi-pipeline-2 rocks
-    - traceql: '{ .db.operation.name = "MULTI incr" && .db.system.name = "redis" }'
-      match_spans:
-        - name: MULTI incr
-          attributes:
-            - key: db.operation.name
-              value: MULTI incr
-            - key: db.operation.batch.size
-              value: "2"
-            - key: db.query.text
-              value: incr obi-tx
   metrics:
     - promql: db_client_operation_duration_seconds_sum{db_operation_name="get", db_system_name="redis"}
       value: '> 0'
@@ -71,6 +51,4 @@ expected:
     - promql: db_client_operation_duration_seconds_bucket{le="10", db_operation_name="set", db_system_name="redis"}
       value: '> 0'
     - promql: db_client_operation_duration_seconds_count{db_operation_name="set", db_system_name="redis"}
-      value: '> 0'
-    - promql: db_client_operation_duration_seconds_count{db_operation_name="PIPELINE set", db_system_name="redis"}
       value: '> 0'

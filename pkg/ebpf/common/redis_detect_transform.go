@@ -521,38 +521,28 @@ func TCPToRedisToSpan(trace *TCPRequestInfo, op, text string, status, db int, db
 	}
 }
 
-func ReadGoRedisRequestIntoSpan(_ *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
+func ReadGoRedisRequestIntoSpan(parseCtx *EBPFParseContext, record *ringbuf.Record) (request.Span, bool, error) {
 	event, err := ReinterpretCast[GoRedisClientInfo](record.RawSample)
 	if err != nil {
 		return request.Span{}, true, err
 	}
 
-	stream := goRedisCommandStream(event)
-
-	var span request.Span
-	switch {
-	case stream.isBatch():
-		op := redisBatchOperation(stream, nil)
-		span = goRedisSpan(event, op.op, op.text, op.sanitizedText)
-		span.DBBatchSize = op.batchSize
-	case len(stream.cmds) == 0:
+	cmds := parseRedisCommands(event.Buf[:min(int(event.BufLen), len(event.Buf))])
+	if len(cmds) == 0 {
 		// We know it's redis request here, it just didn't complete correctly
 		event.Err = 1
-		span = goRedisSpan(event, "", "", "")
-	default:
-		cmd := &stream.cmds[0]
-		span = goRedisSpan(event, cmd.op, cmd.text, cmd.sanitizedText)
+		return goRedisSpan(event, "", "", ""), false, nil
 	}
 
-	return span, false, nil
-}
-
-// goRedisCommandStream limits the captured write buffer to the commands of this
-// request: what follows them is left over from earlier ones.
-func goRedisCommandStream(event *GoRedisClientInfo) redisCommandStream {
-	cmds := parseRedisCommands(event.Buf[:min(int(event.BufLen), len(event.Buf))])
-	total := max(int(event.CmdCount), 1)
-	return redisCommandStream{cmds: cmds[:min(total, len(cmds))], total: total}
+	spans := make([]request.Span, 0, len(cmds))
+	for i := range cmds {
+		spans = append(spans, goRedisSpan(event, cmds[i].op, cmds[i].text, cmds[i].sanitizedText))
+	}
+	if len(spans) > 1 {
+		detachExtraSpans(spans[1:])
+		parseCtx.emitExtraSpans(spans[1:]...)
+	}
+	return spans[0], false, nil
 }
 
 func goRedisSpan(event *GoRedisClientInfo, op, text, sanitizedText string) request.Span {

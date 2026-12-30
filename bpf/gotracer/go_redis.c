@@ -96,23 +96,6 @@ int GUARDED_PROG(obi_uprobe_redis_process_ret, struct pt_regs *, ctx) {
     return 0;
 }
 
-// github.com/redis/go-redis/v9/internal/proto.(*Writer).WriteArgs
-// func (w *Writer) WriteArgs(args []interface{}) error
-// Runs once per command. The write buffer alone can't tell how many were written:
-// it keeps the bytes of earlier requests.
-SEC("uprobe/redis_write_args")
-int GUARDED_PROG(obi_uprobe_redis_write_args, struct pt_regs *, ctx) {
-    go_addr_key_t g_key = {};
-    go_addr_key_from_id(&g_key, GOROUTINE_PTR(ctx));
-
-    redis_client_req_t *req = bpf_map_lookup_elem(&ongoing_redis_requests, &g_key);
-    if (req) {
-        req->cmd_count++;
-    }
-
-    return 0;
-}
-
 // github.com/redis/go-redis/v9/internal/pool.(*Conn).WithWriter
 // func (cn *Conn) WithWriter(
 //	ctx context.Context, timeout time.Duration, fn func(wr *proto.Writer) error,
@@ -138,9 +121,6 @@ int GUARDED_PROG(obi_uprobe_redis_with_writer, struct pt_regs *, ctx) {
 
     if (req) {
         void *bw_ptr = 0;
-
-        // a retry writes the commands again
-        req->cmd_count = 0;
 
         bpf_probe_read(&bw_ptr,
                        sizeof(void *),

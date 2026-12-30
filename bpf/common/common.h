@@ -139,8 +139,7 @@ typedef struct redis_client_req {
     u8 type; // Must be first
     u8 err;
     u16 buf_len;
-    u16 cmd_count; // commands written, a pipeline has several
-    u8 _pad[2];
+    u8 _pad[4];
     u64 start_monotime_ns;
     u64 end_monotime_ns;
     pid_info_t pid;

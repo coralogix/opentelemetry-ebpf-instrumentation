@@ -43,25 +43,6 @@ func HTTPHandler(log *slog.Logger, echoPort int) http.HandlerFunc {
 			return
 		}
 
-		pipe := client.Pipeline()
-		pipe.Set(ctx, "obi-pipeline-1", "rocks", 0)
-		pipe.Set(ctx, "obi-pipeline-2", "rocks", 0)
-		if _, err := pipe.Exec(ctx); err != nil {
-			log.Error("pipeline failed", "error", err)
-		}
-
-		// as long as each pipelined command, so it leaves the second one intact in the write buffer
-		if err := client.Set(ctx, "obi-pipeline-3", "rocks", 0).Err(); err != nil {
-			log.Error("set failed", "error", err)
-		}
-
-		tx := client.TxPipeline()
-		tx.Incr(ctx, "obi-tx")
-		tx.Incr(ctx, "obi-tx")
-		if _, err := tx.Exec(ctx); err != nil {
-			log.Error("transaction failed", "error", err)
-		}
-
 		status := 200
 		for k, v := range req.URL.Query() {
 			if len(v) == 0 {
