@@ -466,7 +466,7 @@ func TestISO8583DetectionPriority(t *testing.T) {
 		event := TCPRequestInfo{
 			Flags: EventTypeTCP, ProtocolType: protocol, Direction: directionSend,
 			StartMonotimeNs: now, EndMonotimeNs: now,
-			ReqLen: uint32(len(req)),
+			ReqLen: uint32(len(req)), FirstLen: uint32(len(req)),
 		}
 		event.Len = uint32(copy(event.Buf[:], req))
 		event.RespLen = uint32(copy(event.Rbuf[:], resp))

@@ -172,6 +172,8 @@ typedef struct tcp_req {
     enum event_source_type event_source;
     u8 _pad2[1];
     u16 protocol_flag_2;
+    u32 first_len; // bytes of the first write, req_len adds the ones before the reply
+    u8 _pad3[4];
     unsigned char buf[k_tcp_max_len];
     unsigned char rbuf[k_tcp_res_len];
     // we need this to filter traces from unsolicited processes that share the executable

@@ -320,6 +320,16 @@ section empty once drained.
   HttpClient instrumentation or the `System.Net.NameResolution` meter is enabled. Go programs
   on the Go tracer produce no DNS lookup metrics, so nothing changes for them. See "DNS lookup
   metrics are kept" in [exclude-otel-instrumented-services.md](exclude-otel-instrumented-services.md).
+- A Redis pipeline or transaction sent in one write is one client span instead of one span per
+  command, as the Redis semantic conventions define: `db.operation.name` and the span name are
+  `PIPELINE {command}` or `MULTI {command}` when all commands are the same, `PIPELINE` or `MULTI`
+  otherwise, and `db.operation.batch.size` is the number of commands. `db.query.text` joins the
+  commands with semicolons. `db.client.operation.duration` counts the batch as one operation, so its
+  count drops and its `db.operation.name` values change for pipelined traffic: update queries and
+  alerts that match single command names. Single commands, server
+  spans and go-redis spans are unchanged.
+  Commands written separately on a shared connection keep a span each. Clients that merge the
+  commands of several callers into one write (auto-pipelining) report them as one pipeline.
 
 ## Hosting notes
 

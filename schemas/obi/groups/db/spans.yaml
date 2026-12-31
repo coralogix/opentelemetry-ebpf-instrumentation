@@ -9,7 +9,8 @@ spans:
       note: >
         Built per database system from the operation and its target, falling
         back to the `db.system.name` value: Redis and Memcached report
-        `{db.operation.name}`, or `redis` / `memcached`; MongoDB and Couchbase
+        `{db.operation.name}`, or `redis` / `memcached`, where a Redis batch
+        has `PIPELINE` or `MULTI` in its operation name; MongoDB and Couchbase
         `{db.operation.name} {db.collection.name}`, `{db.operation.name}
         {db.namespace}`, `{db.operation.name}`, `{db.collection.name}`,
         `{db.namespace}` or the system; Aerospike `{db.operation.name}

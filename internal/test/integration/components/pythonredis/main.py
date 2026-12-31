@@ -127,7 +127,7 @@ def redis_pipeline():
             decode_responses=True
             )
 
-    # One socket write carrying four commands, which OBI parses into four spans
+    # One socket write carrying four commands, which OBI reports as one span
     pipe = pipeline_cli.pipeline(transaction=False)
     pipe.set('obi-pipeline-1', 'rocks')
     pipe.set('obi-pipeline-2', 'rocks')
@@ -136,6 +136,51 @@ def redis_pipeline():
     pipe.execute()
 
     return 'done', 200
+
+# Batches on connections of their own
+@app.get("/redis-batches")
+def redis_batches():
+    cli = redis.Redis(host='redis', port=6379, decode_responses=True)
+    pipe = cli.pipeline(transaction=False)
+    pipe.set('obi-batch-1', 'rocks')
+    pipe.set('obi-batch-2', 'rocks')
+    pipe.set('obi-batch-3', 'rocks')
+    pipe.execute()
+
+    pipe = cli.pipeline(transaction=True)
+    pipe.incr('obi-batch-counter')
+    pipe.incr('obi-batch-counter')
+    pipe.execute()
+
+    pipe = cli.pipeline(transaction=False)
+    pipe.lpush('obi-batch-1', 'not a list')
+    pipe.get('obi-batch-1')
+    pipe.execute(raise_on_error=False)
+    cli.close()
+
+    db_cli = redis.Redis(host='redis', port=6379, decode_responses=True, db=3)
+    pipe = db_cli.pipeline(transaction=False)
+    pipe.strlen('obi-batch-1')
+    pipe.strlen('obi-batch-2')
+    pipe.execute()
+    db_cli.close()
+    return 'done'
+
+
+# Calls of different users of one connection, all written before the first reply
+@app.get("/redis-shared-connection")
+def redis_shared_connection():
+    cli = redis.Redis(host='redis', port=6379, decode_responses=True)
+    conn = cli.connection_pool.get_connection()
+    keys = ['obi-shared-1', 'obi-shared-2', 'obi-shared-3']
+    for key in keys:
+        conn.send_command('TTL', key)
+    for _ in keys:
+        conn.read_response()
+    cli.connection_pool.release(conn)
+    cli.close()
+    return 'done'
+
 
 # A fetch that takes a job while a request is served is one of the request's calls
 @app.get("/redis-job-in-request")
@@ -163,8 +208,8 @@ def background_pipeline_loop():
         time.sleep(0.5)
 
 
-# A pipeline with no inbound request behind it, so its commands have no parent
-# span and each has to end up in a trace of its own. Started at import because
+# A pipeline with no inbound request behind it, so its span has no parent and is
+# the root of a trace of its own. Started at import because
 # the container runs uvicorn directly, so __main__ never executes.
 threading.Thread(target=background_pipeline_loop, daemon=True).start()
 

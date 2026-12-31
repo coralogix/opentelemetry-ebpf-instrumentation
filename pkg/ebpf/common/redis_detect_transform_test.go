@@ -255,6 +255,7 @@ func runMatchRedis(t *testing.T, direction uint8, reqBuf, respBuf []byte) (reque
 	ctx.emitSpans = func(spans []request.Span) { extra = append(extra, spans...) }
 
 	event := makeRedisTCPEvent(direction)
+	event.FirstLen = uint32(len(reqBuf))
 	span, ignore, matched, err := matchRedis(ctx, event,
 		largebuf.NewLargeBufferFrom(reqBuf), largebuf.NewLargeBufferFrom(respBuf))
 	require.NoError(t, err)
@@ -381,8 +382,8 @@ func TestRedisMatchReversedEvent(t *testing.T) {
 	})
 }
 
-// N pipelined commands in one write must produce N spans with positional statuses
-func TestRedisMatchPipeline(t *testing.T) {
+// the server runs each pipelined command on its own: N commands, N spans with positional statuses
+func TestRedisServerMatchPipeline(t *testing.T) {
 	collect := func(first request.Span, extra []request.Span) []request.Span {
 		return append([]request.Span{first}, extra...)
 	}
@@ -395,7 +396,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		)
 		resp := []byte("+OK\r\n$2\r\nv2\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n")
 
-		first, extra, ignore, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, ignore, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 		require.False(t, ignore)
 
@@ -407,7 +408,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		assert.Equal(t, "GET k2", spans[1].Path)
 		assert.Equal(t, "HGETALL", spans[2].Method)
 		for _, s := range spans {
-			assert.Equal(t, request.EventTypeRedisClient, s.Type)
+			assert.Equal(t, request.EventTypeRedisServer, s.Type)
 			assert.Equal(t, 0, s.Status)
 		}
 	})
@@ -420,7 +421,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		)
 		resp := []byte("+OK\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n$2\r\nv1\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 
 		spans := collect(first, extra)
@@ -438,7 +439,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		)
 		resp := []byte("+OK\r\n+OK\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 
 		spans := collect(first, extra)
@@ -456,7 +457,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		req := full[:len(respArray("GET", "k1"))+10]
 		resp := []byte("$2\r\nv1\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 
 		spans := collect(first, extra)
@@ -475,7 +476,7 @@ func TestRedisMatchPipeline(t *testing.T) {
 		)
 		resp := []byte("$2\r\nv1\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 
 		spans := collect(first, extra)
@@ -533,6 +534,7 @@ func FuzzMatchRedis(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, req, resp []byte) {
 		ctx := NewEBPFParseContext(nil, nil, nil)
 		event := makeRedisTCPEvent(directionSend)
+		event.FirstLen = uint32(len(req))
 		_, _, _, _ = matchRedis(ctx, event, largebuf.NewLargeBufferFrom(req), largebuf.NewLargeBufferFrom(resp))
 	})
 }
@@ -591,7 +593,7 @@ func TestRedisRESP3(t *testing.T) {
 		)
 		resp := []byte("#t\r\n,3.14\r\n_\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 		spans := append([]request.Span{first}, extra...)
 		require.Len(t, spans, 3)
@@ -613,7 +615,7 @@ func TestRedisRESP3(t *testing.T) {
 		req := respPipeline(respArray("GET", "k1"), respArray("GET", "k2"))
 		resp := []byte("$2\r\nv1\r\n>3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$2\r\nhi\r\n-ERR boom\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 		spans := append([]request.Span{first}, extra...)
 		require.Len(t, spans, 2)
@@ -626,7 +628,7 @@ func TestRedisRESP3(t *testing.T) {
 		req := respPipeline(respArray("GET", "k1"), respArray("GET", "k2"))
 		resp := []byte("|1\r\n$14\r\nkey-popularity\r\n%1\r\n$7\r\nkey:123\r\n,90.0\r\n:1\r\n-ERR boom\r\n")
 
-		first, extra, _, matched := runMatchRedis(t, directionSend, req, resp)
+		first, extra, _, matched := runMatchRedis(t, directionRecv, req, resp)
 		require.True(t, matched)
 		spans := append([]request.Span{first}, extra...)
 		require.Len(t, spans, 2)

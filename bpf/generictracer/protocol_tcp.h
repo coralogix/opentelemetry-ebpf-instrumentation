@@ -230,6 +230,7 @@ static __always_inline void handle_unknown_tcp_connection(void *ctx, call_protoc
             __builtin_memset(req, 0, sizeof(*req));
             req->is_server = is_server;
             req->req_len = bytes_len;
+            req->first_len = bytes_len;
             bpf_clamp_umax(bytes_len, k_tcp_max_len);
             req->flags = k_event_type_tcp_request;
             req->conn_info = pid_conn->conn;

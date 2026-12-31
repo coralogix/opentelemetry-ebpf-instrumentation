@@ -92,3 +92,14 @@ func TestRedisQueryTextOmittedWithoutSanitizedText(t *testing.T) {
 	_, ok := attrValue(traceAttributesSelectorInternal(&span, selected, nil, true, defaultQueryParamReplacement), string(attr.DBQueryText))
 	assert.False(t, ok)
 }
+
+func TestRedisBatchSize(t *testing.T) {
+	batch := request.Span{Type: request.EventTypeRedisClient, Method: "PIPELINE SET", DBBatchSize: 3}
+	size, ok := attrValue(TraceAttributesSelector(&batch, nil), string(attr.DBOperationBatchSize))
+	assert.True(t, ok)
+	assert.Equal(t, int64(3), size.AsInt64())
+
+	single := request.Span{Type: request.EventTypeRedisClient, Method: "SET"}
+	_, ok = attrValue(TraceAttributesSelector(&single, nil), string(attr.DBOperationBatchSize))
+	assert.False(t, ok)
+}
