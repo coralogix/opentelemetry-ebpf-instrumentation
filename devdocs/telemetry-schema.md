@@ -324,8 +324,8 @@ section empty once drained.
   `capture.instrumentation.redis.db_cache.enabled` in Config v2), Redis client spans and
   `db.client.operation.duration` report `db.namespace` `0` on connections that OBI saw opening and
   that selected no other database. It is still omitted for connections opened before OBI attached.
-  go-redis spans still have no `db.namespace`. A failed `SELECT` no longer changes the reported
-  database.
+  go-redis spans report `db.namespace` for the first time. For other clients, a failed `SELECT`
+  no longer changes the reported database.
 
 ## Hosting notes
 
