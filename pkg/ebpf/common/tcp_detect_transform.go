@@ -302,7 +302,7 @@ func matchSQL(parseCtx *EBPFParseContext, cfg *config.EBPFTracer, event *TCPRequ
 		case request.DBPostgres:
 			span.DBNamespace = postgresNamespaceForConn(parseCtx, event.ConnInfo)
 		case request.DBMySQL:
-			setMySQLConnAttributes(parseCtx, event.ConnInfo, &span)
+			setMySQLConnAttributes(parseCtx, event, &span)
 		}
 		return span, false, true, nil
 	}
@@ -316,7 +316,7 @@ func matchSQL(parseCtx *EBPFParseContext, cfg *config.EBPFTracer, event *TCPRequ
 		case request.DBPostgres:
 			span.DBNamespace = postgresNamespaceForConn(parseCtx, event.ConnInfo)
 		case request.DBMySQL:
-			setMySQLConnAttributes(parseCtx, event.ConnInfo, &span)
+			setMySQLConnAttributes(parseCtx, event, &span)
 		}
 		return span, false, true, nil
 	}

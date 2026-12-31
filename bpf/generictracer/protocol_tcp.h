@@ -25,6 +25,7 @@
 #include <generictracer/failed_connect.h>
 #include <generictracer/job_fetch.h>
 #include <generictracer/k_tracer_tailcall.h>
+#include <generictracer/mariadb.h>
 #include <generictracer/protocol_common.h>
 #include <generictracer/tcp_capture.h>
 
@@ -159,6 +160,46 @@ static __always_inline bool is_unix_sock_server(u8 direction, u16 orig_dport) {
     return (direction == TCP_RECV && orig_dport == 0);
 }
 
+// Whether the peer that opens the exchange is the one expected to answer: a client that receives
+// first, or a server that sends first.
+static __always_inline bool is_unexpected_first_io(const pid_connection_info_t *pid_conn,
+                                                   u8 direction,
+                                                   u16 orig_dport,
+                                                   bool is_server) {
+    connection_info_part_t server_part = {};
+    populate_ephemeral_info(&server_part, &pid_conn->conn, orig_dport, pid_conn->pid, FD_SERVER);
+
+    if (direction == TCP_SEND) {
+        if (fd_info_for_conn(&server_part)) {
+            bpf_dbg_printk("Got send as first operation for part server connection, ignoring...");
+            return true;
+        }
+        return false;
+    }
+
+    const cp_support_data_t *tk = bpf_map_lookup_elem(&cp_support_connect_info, pid_conn);
+    if (tk && tk->real_client) {
+        bpf_dbg_printk("Got receive as first operation for client connection, ignoring...");
+        return true;
+    }
+
+    connection_info_part_t client_part = {};
+    populate_ephemeral_info(&client_part, &pid_conn->conn, orig_dport, pid_conn->pid, FD_CLIENT);
+    if (fd_info_for_conn(&client_part)) {
+        bpf_dbg_printk("Got receive as first operation for part client connection, ignoring...");
+        return true;
+    }
+
+    // pre-agent client connection: receive-first here is a spontaneous reply,
+    // registering it would invert the request/response roles
+    if (!is_server && !fd_info_for_conn(&server_part)) {
+        bpf_dbg_printk("Got receive as first operation for stale client connection, ignoring...");
+        return true;
+    }
+
+    return false;
+}
+
 static __always_inline void handle_unknown_tcp_connection(void *ctx, call_protocol_args_t *args) {
     pid_connection_info_t *pid_conn = &args->pid_conn;
     void *u_buf = (void *)args->u_buf;
@@ -186,43 +227,9 @@ static __always_inline void handle_unknown_tcp_connection(void *ctx, call_protoc
         // Determining the server information for unix sockets is only valid on request creation
         const bool is_server =
             is_listening(local_port, netns) || is_unix_sock_server(direction, orig_dport);
-        if (direction == TCP_RECV) {
-            cp_support_data_t *tk = bpf_map_lookup_elem(&cp_support_connect_info, pid_conn);
-            if (tk && tk->real_client) {
-                bpf_dbg_printk("Got receive as first operation for client connection, ignoring...");
-                return;
-            }
-            connection_info_part_t client_part = {};
-            populate_ephemeral_info(
-                &client_part, &pid_conn->conn, orig_dport, pid_conn->pid, FD_CLIENT);
-            fd_info_t *fd_info = fd_info_for_conn(&client_part);
-            if (fd_info) {
-                bpf_dbg_printk(
-                    "Got receive as first operation for part client connection, ignoring...");
-                return;
-            }
-            // pre-agent client connection: receive-first here is a spontaneous reply,
-            // registering it would invert the request/response roles
-            if (!is_server) {
-                connection_info_part_t server_part = {};
-                populate_ephemeral_info(
-                    &server_part, &pid_conn->conn, orig_dport, pid_conn->pid, FD_SERVER);
-                if (!fd_info_for_conn(&server_part)) {
-                    bpf_dbg_printk("Got receive as first operation for stale client "
-                                   "connection, ignoring...");
-                    return;
-                }
-            }
-        } else {
-            connection_info_part_t server_part = {};
-            populate_ephemeral_info(
-                &server_part, &pid_conn->conn, orig_dport, pid_conn->pid, FD_SERVER);
-            fd_info_t *fd_info = fd_info_for_conn(&server_part);
-            if (fd_info) {
-                bpf_dbg_printk(
-                    "Got send as first operation for part server connection, ignoring...");
-                return;
-            }
+        if (is_unexpected_first_io(pid_conn, direction, orig_dport, is_server)) {
+            track_mariadb_greeting(&pid_conn->conn, u_buf, bytes_len);
+            return;
         }
 
         tcp_req_t *req = tcp_req_mem();
@@ -307,6 +314,11 @@ int GUARDED_PROG(obi_continue_protocol_tcp, void *, ctx) {
     tcp_req_t *req = tcp_req_mem();
     if (!req) {
         return 0;
+    }
+
+    if (req->protocol_type == k_protocol_type_mysql ||
+        req->protocol_type == k_protocol_type_unknown) {
+        req->mariadb = is_mariadb_conn(&args->pid_conn.conn);
     }
 
     job_fetch_request(&args->pid_conn, req);
