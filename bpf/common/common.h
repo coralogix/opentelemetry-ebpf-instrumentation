@@ -170,7 +170,7 @@ typedef struct tcp_req {
     u32 lb_req_bytes;
     u32 lb_res_bytes;
     enum event_source_type event_source;
-    u8 _pad2[1];
+    bool mariadb;
     u16 protocol_flag_2;
     unsigned char buf[k_tcp_max_len];
     unsigned char rbuf[k_tcp_res_len];

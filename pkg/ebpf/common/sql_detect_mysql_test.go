@@ -830,6 +830,20 @@ func TestReadTCPRequestIntoSpan_MySQLConnState(t *testing.T) {
 		assert.Equal(t, semconv.DBSystemNameMariaDB, span.DBSystemName())
 	})
 
+	t.Run("server greeting identifies MariaDB when the login does not", func(t *testing.T) {
+		for _, protocol := range []BpfProtocolType{ProtocolTypeMySQL, ProtocolTypeUnknown} {
+			r := query(protocol)
+			r.ConnInfo.S_port++
+
+			span, _ := readSpan(t, r)
+			assert.Equal(t, semconv.DBSystemNameMySQL, span.DBSystemName())
+
+			r.Mariadb = true
+			span, _ = readSpan(t, r)
+			assert.Equal(t, semconv.DBSystemNameMariaDB, span.DBSystemName())
+		}
+	})
+
 	t.Run("COM_INIT_DB changes the namespace", func(t *testing.T) {
 		_, ignore := readSpan(t, event(mysqlPacket(kMySQLInitDB, []byte("orders")), mysqlOKPacket(1), ProtocolTypeMySQL))
 		assert.True(t, ignore)

@@ -422,18 +422,14 @@ func trackMySQLConnState(parseCtx *EBPFParseContext, connInfo BpfConnectionInfoT
 	return change.standalone
 }
 
-func setMySQLConnAttributes(parseCtx *EBPFParseContext, connInfo BpfConnectionInfoT, span *request.Span) {
-	if parseCtx.mysqlConns == nil {
-		return
-	}
-
-	info, ok := parseCtx.mysqlConns.Get(connInfo)
-	if !ok {
-		return
+func setMySQLConnAttributes(parseCtx *EBPFParseContext, event *TCPRequestInfo, span *request.Span) {
+	var info mysqlConnInfo
+	if parseCtx.mysqlConns != nil {
+		info, _ = parseCtx.mysqlConns.Get(event.ConnInfo)
 	}
 
 	span.DBNamespace = info.db
-	if info.mariaDB {
+	if event.Mariadb || info.mariaDB {
 		span.SubType = int(request.DBMariaDB)
 	}
 }

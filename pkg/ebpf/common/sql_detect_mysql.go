@@ -226,7 +226,7 @@ func handleMySQL(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffe
 	}
 
 	span = TCPToSQLToSpan(event, op, tables, stmt, request.DBMySQL, sqlCommand, sqlError)
-	setMySQLConnAttributes(parseCtx, event.ConnInfo, &span)
+	setMySQLConnAttributes(parseCtx, event, &span)
 	return span, nil
 }
 
