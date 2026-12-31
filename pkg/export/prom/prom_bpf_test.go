@@ -5,6 +5,8 @@ package prom
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -621,4 +623,126 @@ func TestBPFCollectorExposesCumulativeProbeLatencyBuckets(t *testing.T) {
 	assert.Equal(t, uint64(10), buckets[0.000002])
 	assert.Equal(t, uint64(30), buckets[0.000005])
 	assert.Equal(t, uint64(30), buckets[0.005])
+}
+
+func TestMapBatchSize(t *testing.T) {
+	assert.Equal(t, mapBatchLookupBytes/68, mapBatchSize(4, 64, 1_000_000))
+	assert.Equal(t, 100, mapBatchSize(4, 64, 100))
+	assert.Equal(t, mapBatchLookupMinEntries, mapBatchSize(4, mapBatchLookupBytes/mapBatchLookupMinEntries-4, 1_000_000))
+	assert.Zero(t, mapBatchSize(4, mapBatchLookupBytes/mapBatchLookupMinEntries, 1_000_000))
+}
+
+func TestCountMapEntriesChoosesBatchOrKeyWalkByPreviousCount(t *testing.T) {
+	var entries uint64
+	collector, calls := newCountingCollector(
+		func(int) (uint64, error) { return entries, nil },
+		func() (uint64, error) { return entries, nil },
+	)
+	cached := &cachedMap{maxEntries: 1280, batchSize: 100, lastEntries: 1280}
+
+	steps := []struct {
+		entries uint64
+		path    string
+	}{
+		{entries: 1000, path: "batch"},
+		{entries: 5, path: "batch"},
+		{entries: 5, path: "keys"},
+		{entries: 1280 / mapBatchLookupMinFill, path: "keys"},
+		{entries: 1280 / mapBatchLookupMinFill, path: "batch"},
+	}
+	for index, step := range steps {
+		entries = step.entries
+		*calls = nil
+
+		count, err := collector.countMapEntries(nil, cached)
+
+		require.NoError(t, err)
+		assert.Equal(t, step.entries, count, "step %d", index)
+		assert.Equal(t, []string{step.path}, *calls, "step %d", index)
+	}
+}
+
+func TestCountMapEntriesStopsBatchingWhenTheKernelLacksBatchLookups(t *testing.T) {
+	collector, calls := newCountingCollector(
+		func(int) (uint64, error) { return 0, fmt.Errorf("map batch lookup: %w", ebpf.ErrNotSupported) },
+		func() (uint64, error) { return 3, nil },
+	)
+	first := &cachedMap{maxEntries: 10, batchSize: 10, lastEntries: 10}
+	second := &cachedMap{maxEntries: 10, batchSize: 10, lastEntries: 10}
+
+	count, err := collector.countMapEntries(nil, first)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, count)
+	assert.Equal(t, []string{"batch", "keys"}, *calls)
+
+	*calls = nil
+	count, err = collector.countMapEntries(nil, second)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, count)
+	assert.Equal(t, []string{"keys"}, *calls)
+}
+
+func TestCountMapEntriesStopsBatchingAMapWhoseBatchLookupFails(t *testing.T) {
+	const failingBatchSize = 50
+	collector, calls := newCountingCollector(
+		func(batchSize int) (uint64, error) {
+			if batchSize == failingBatchSize {
+				return 0, errors.New("no space")
+			}
+			return 7, nil
+		},
+		func() (uint64, error) { return 7, nil },
+	)
+	failing := &cachedMap{maxEntries: 10, batchSize: failingBatchSize, lastEntries: 10}
+	healthy := &cachedMap{maxEntries: 10, batchSize: 10, lastEntries: 10}
+
+	_, err := collector.countMapEntries(nil, failing)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"batch", "keys"}, *calls)
+
+	*calls = nil
+	_, err = collector.countMapEntries(nil, failing)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keys"}, *calls)
+
+	*calls = nil
+	_, err = collector.countMapEntries(nil, healthy)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"batch"}, *calls)
+}
+
+func TestCountMapEntriesBatchesAMapAfterAnAbortedKeyWalk(t *testing.T) {
+	collector, calls := newCountingCollector(
+		func(int) (uint64, error) { return 900, nil },
+		func() (uint64, error) { return 0, ebpf.ErrIterationAborted },
+	)
+	cached := &cachedMap{maxEntries: 1000, batchSize: 100, lastEntries: 1}
+
+	_, err := collector.countMapEntries(nil, cached)
+	require.ErrorIs(t, err, ebpf.ErrIterationAborted)
+	assert.Equal(t, []string{"keys"}, *calls)
+
+	*calls = nil
+	count, err := collector.countMapEntries(nil, cached)
+	require.NoError(t, err)
+	assert.EqualValues(t, 900, count)
+	assert.Equal(t, []string{"batch"}, *calls)
+}
+
+// newCountingCollector records which way each map is counted: "batch" or "keys".
+func newCountingCollector(
+	batch func(batchSize int) (uint64, error),
+	keys func() (uint64, error),
+) (*BPFCollector, *[]string) {
+	var calls []string
+	collector := &BPFCollector{log: slog.Default()}
+	collector.countBatch = func(_ *ebpf.Map, batchSize int) (uint64, error) {
+		calls = append(calls, "batch")
+		return batch(batchSize)
+	}
+	collector.countKeys = func(*ebpf.Map) (uint64, error) {
+		calls = append(calls, "keys")
+		return keys()
+	}
+	return collector, &calls
 }
